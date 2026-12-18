@@ -71,3 +71,44 @@
 
 {# verdetti: sono CONSIGLI, non stati. «Attiva» era letto come «è attivo» #}
 {% set ETICHETTE = {'attiva': 'Conviene abbonarsi', 'sfrutta': 'Hai da guardare', 'aspetta': 'Aspetta', 'disdici': 'Puoi disdire', 'pausa': 'Metti in pausa', 'niente': 'Niente di nuovo'} %}
+
+{# promemoria delle scadenze del piano: righe (giorni, calendario, ntfy), e una vuota per aggiungerne #}
+{% macro tabella_promemoria(righe) %}
+<table class="tabella-promemoria">
+  <thead><tr><th scope="col">Giorni prima</th><th scope="col">Calendario</th><th scope="col">ntfy</th><th scope="col">Togli</th></tr></thead>
+  <tbody>
+  {% for g, cal, ntfy in righe %}
+  <tr><td><input name="giorni_{{ loop.index }}" type="number" min="0" max="60" value="{{ g }}" aria-label="Giorni prima"></td>
+    <td><input type="checkbox" name="cal_{{ loop.index }}" value="1" {% if cal %}checked{% endif %} aria-label="Calendario, {{ g }} giorni prima"></td>
+    <td><input type="checkbox" name="ntfy_{{ loop.index }}" value="1" {% if ntfy %}checked{% endif %} aria-label="ntfy, {{ g }} giorni prima"></td>
+    <td><input type="checkbox" name="togli_{{ loop.index }}" value="1" aria-label="Togli il promemoria di {{ g }} giorni prima"></td></tr>
+  {% endfor %}
+  <tr><td><input name="giorni_nuovo" type="number" min="0" max="60" placeholder="nuovo" aria-label="Giorni prima, promemoria nuovo"></td>
+    <td><input type="checkbox" name="cal_nuovo" value="1" checked aria-label="Calendario, promemoria nuovo"></td>
+    <td><input type="checkbox" name="ntfy_nuovo" value="1" aria-label="ntfy, promemoria nuovo"></td><td></td></tr>
+  </tbody>
+</table>
+<small>0 = il giorno stesso, l'ultimo utile per disdire o mettere in pausa. Il calendario suona alle 9; ntfy arriva col giro delle 5:30.</small>
+{% endmacro %}
+
+{# Abbonamenti e Spesa sono due linguette della stessa sezione: sul telefono il menu in alto non c'e' #}
+{% macro linguette(attiva) %}
+<nav class="linguette" aria-label="Abbonamenti">
+  <a href="{{ url_for('abbonamenti') }}" {% if attiva == 'servizi' %}aria-current="page"{% endif %}>Servizi</a>
+  <a href="{{ url_for('spesa_pagina') }}" {% if attiva == 'spesa' %}aria-current="page"{% endif %}>Spesa</a>
+</nav>
+{% endmacro %}
+
+{# Rimandare un titolo nel piano: «solo se gratis» o «non prima del…». Lo stesso in
+   «Il piano è cambiato», nella scheda e accanto ai titoli del Piano. `chiave` rende
+   unico l'id del campo data quando ce ne sono tanti nella stessa pagina #}
+{% macro rimanda_titolo(t, csrf, domani, torna, chiave) %}
+<span class="piano-rimanda">
+  <form method="post" action="{{ url_for('rimanda') }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="titolo" value="{{ t.id }}"><input type="hidden" name="modo" value="gratis"><input type="hidden" name="torna" value="{{ torna }}">
+    <button class="tenue">Solo se gratis</button></form>
+  <form method="post" action="{{ url_for('rimanda') }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="titolo" value="{{ t.id }}"><input type="hidden" name="modo" value="data"><input type="hidden" name="torna" value="{{ torna }}">
+    <label class="nascosto-vista" for="rimanda-{{ chiave }}">Non prima del</label>
+    <input type="date" id="rimanda-{{ chiave }}" name="data" required min="{{ domani }}">
+    <button class="tenue">Non prima del…</button></form>
+</span>
+{% endmacro %}

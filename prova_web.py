@@ -44,22 +44,47 @@ if "♥ Mi piace" in s.get(B + "/t/tv/1").text:          # prova.py puo' averlo 
     s.post(B + "/t/tv/1", data=dict(azione="mi_piace", csrf=csrf))
 r = s.post(B + "/t/tv/1", data=dict(azione="mi_piace", csrf=csrf)); ok("mi piace", r.status_code == 200 and "♥ Mi piace" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="stagione", n=3, csrf=csrf)); ok("stagione 3 vista", r.status_code == 200 and r.text.count('aria-pressed="true" title="Vista"') >= 1)
-for n in (1, 2, 3):   # nessuna spunta: la prova parte pulita
-    r = s.post(B + "/t/tv/1", data=dict(azione="stagione", n=n, csrf=csrf))
+# nessuna spunta: la prova parte pulita. (Fino al 16/11 si spegnevano a mano le 1, 2 e 3: le
+# date di prova.py sono finte e fisse, quelle della pagina vere, e dal 30/10 la stagione 3 di
+# prova risulta uscita e spuntata: lo stato di partenza cambiava col calendario.)
+r = s.post(B + "/t/tv/1", data=dict(azione="tutte_da_vedere", csrf=csrf))
+uscite = lambda testo: len(re.findall(r'<li id="s\d+" class="(?![^"]*futura)', testo))
 ok("nessuna stagione vista", r.text.count('title="Vista"') == 0, r.text.count('title="Vista"'))
 ok("tasto: «segna tutte come viste»", "segna tutte come viste" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="tutte_viste", csrf=csrf))
-ok("segna tutte come viste", r.text.count('title="Vista"') == 2, r.text.count('title="Vista"'))
+ok("segna tutte come viste: tutte le uscite, non le future", r.text.count('title="Vista"') == uscite(r.text) >= 2, (r.text.count('title="Vista"'), uscite(r.text)))
 ok("...e il tasto diventa «segna tutte come da vedere»", "segna tutte come da vedere" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="tutte_da_vedere", csrf=csrf))
 ok("segna tutte come da vedere", r.text.count('title="Vista"') == 0 and "segna tutte come viste" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="tutte_viste", csrf=csrf))
 r = s.post(B + "/t/tv/1", data=dict(azione="stagione", n=1, csrf=csrf))
-ok("togli la 1: la 2 resta vista", r.text.count('title="Vista"') == 1, r.text.count('title="Vista"'))
+ok("togli la 1: le altre uscite restano viste", r.text.count('title="Vista"') == uscite(r.text) - 1, (r.text.count('title="Vista"'), uscite(r.text)))
 ok("la stagione con episodi si apre (details)", 'class="stagione-dettagli"' in s.get(B + "/t/tv/1").text)
 r = s.post(B + "/t/tv/1", data=dict(azione="avvisi", csrf=csrf)); ok("avvisi spenti", "Avvisi spenti" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="avvisi", csrf=csrf)); ok("avvisi riaccesi", "Avvisi attivi" in r.text)
 r = s.post(B + "/t/tv/1", data=dict(azione="boh", csrf=csrf)); ok("azione sconosciuta -> 400", r.status_code == 400)
+# stagione «non ancora in Italia» (date americane): la 2 di prova e' del 2022, uscita con qualunque calendario
+s2 = lambda testo: testo[testo.index('<li id="s2"'):testo.index('<li id="s3"')]
+s.post(B + "/t/tv/1", data=dict(azione="tutte_da_vedere", csrf=csrf))
+ok("italia: la stagione uscita ha «Non ancora in Italia?»", "Non ancora in Italia?" in s2(s.get(B + "/t/tv/1").text))
+r = s.post(B + "/t/tv/1", data=dict(azione="italia", n=2, modo="segna", dal="", csrf=csrf))
+ok("italia: segnata senza data -> «non ancora in Italia», futura, col tasto per togliere",
+   r.status_code == 200 and "non ancora in Italia" in s2(r.text) and 'class=" futura"' in s2(r.text) and "togli il segno" in s2(r.text), s2(r.text)[:300])
+r = s.post(B + "/t/tv/1", data=dict(azione="tutte_viste", csrf=csrf))
+ok("italia: «segna tutte come viste» non segna la stagione che in Italia non c'è",
+   'title="Vista"' not in s2(r.text) and 'id="s1" class="vista' in r.text)
+s.post(B + "/t/tv/1", data=dict(azione="tutte_da_vedere", csrf=csrf))
+_dal = (__import__("datetime").date.today() + __import__("datetime").timedelta(days=30)).isoformat()
+r = s.post(B + "/t/tv/1", data=dict(azione="italia", n=2, modo="segna", dal=_dal, csrf=csrf))
+ok("italia: con la data -> «arriva il»", "arriva il" in s2(r.text), s2(r.text)[:300])
+r = s.post(B + "/t/tv/1", data=dict(azione="italia", n=2, modo="togli", csrf=csrf))
+ok("italia: segno tolto -> torna normale",   # «Segna non ancora in Italia» e' il tasto: si cercano lo stato e il segno
+   "togli il segno" not in s2(r.text) and "arriva il" not in s2(r.text) and "Non ancora in Italia?" in s2(r.text)
+   and "futura" not in s2(r.text)[:60], s2(r.text)[:300])
+ok("italia: data rovinata -> 400", s.post(B + "/t/tv/1", data=dict(azione="italia", n=2, modo="segna", dal="domani", csrf=csrf)).status_code == 400)
+ok("italia: stagione inesistente -> 400", s.post(B + "/t/tv/1", data=dict(azione="italia", n=99, modo="segna", csrf=csrf)).status_code == 400)
+ok("italia: senza CSRF -> 400", s.post(B + "/t/tv/1", data=dict(azione="italia", n=2, modo="segna")).status_code == 400)
+ok("come funziona: spiega le date americane", "Non ancora in Italia?" in s.get(B + "/come-funziona").text)
 r = s.post(B + "/liste", data=dict(azione="nuova", nome="Horror", csrf=csrf)); ok("nuova lista", "Horror" in r.text)
 if "✓ Da vedere" in s.get(B + "/t/movie/2").text:      # il collaudo non dipende dallo stato lasciato da prova.py
     s.post(B + "/t/movie/2", data=dict(azione="lista", lista=1, csrf=csrf))
@@ -121,15 +146,65 @@ r = s.post(B + "/consigliati", data=dict(azione="nascondi", titolo="tv:62")); ok
 ok("home: in arrivo con i tasti", 'value="nascondi"' in s.get(B + "/").text)
 r = s.get(B + "/piano"); ok("pagina piano", r.status_code == 200 and "Cosa fare adesso" in r.text and "Mese per mese" in r.text, r.text[-300:])
 ok("home: link al piano", 'href="/piano"' in s.get(B + "/").text)
-ok("piano: link al risparmio", 'href="/piano/risparmio"' in s.get(B + "/piano").text)
-r = s.get(B + "/piano/risparmio")
-ok("pagina risparmio: risponde subito, col calcolo in sottofondo o gia' fatto", r.status_code == 200 and ("Sto cercando" in r.text or "Col piano" in r.text))
-for _ in range(60):
-    if "Sto cercando" not in r.text: break
-    time.sleep(0.5); r = s.get(B + "/piano/risparmio")
-ok("pagina risparmio: due cifre e la spiegazione, niente confronto coi mensili di oggi", r.status_code == 200 and "Col piano" in r.text
-   and "Tenendo i mensili di oggi" not in r.text and "Stesse regole del piano" in r.text and "non torna" not in r.text, r.text[-400:])
-ok("pagina risparmio: titolo che porta alla home", 'href="/"' in r.text)
+# Spesa (16/11): sostituisce Risparmio
+import datetime as _dt
+ok("piano: link a Spesa, non piu' a Risparmio", 'href="/spesa"' in s.get(B + "/piano").text and "/piano/risparmio" not in s.get(B + "/piano").text)
+r = s.get(B + "/piano/risparmio", allow_redirects=False); ok("vecchio link di Risparmio -> Spesa (301)", r.status_code == 301 and r.headers["Location"].endswith("/spesa"), (r.status_code, r.headers.get("Location")))
+r = s.get(B + "/spesa"); ok("pagina Spesa: calendario a barre, i conti, la legenda", r.status_code == 200 and 'class="linea riquadro"' in r.text
+   and "Col piano" in r.text and "Se non cambi niente" in r.text and "Speso in più del piano" in r.text and "Seguendo il piano risparmi" in r.text
+   and 'class="legenda nota"' in r.text and "{{" not in r.text and "senza piano" not in r.text, r.text[-400:])
+_t = s.get(B + "/spesa?modo=tabella").text
+ok("...«Tabella»: la tabella, senza le righe «senza piano»", 'class="tabella-spesa"' in _t and "senza piano" not in _t and 'class="linea riquadro"' not in _t)
+ok("...«Tabella»: con la legenda degli stati, come il Calendario",
+   all(f'class="campione-casella st-{x}"' in _t for x in ("attivo", "pausa", "disdetto", "no", "ignoto")) and "disdetto, ancora utile" in _t)
+ok("...e resta scelta", 'class="tabella-spesa"' in s.get(B + "/spesa").text)
+_t = s.get(B + "/spesa?scenario=senza&modo=calendario").text
+ok("...«Se non cambi niente» scelto e ricordato", re.search(r'scenario=senza"\s+aria-current="page"', _t) is not None
+   and re.search(r'scenario=senza"\s+aria-current="page"', s.get(B + "/spesa").text) is not None)
+s.get(B + "/spesa?scenario=piano")
+ok("...in testata", 'href="/spesa"' in s.get(B + "/").text)
+_ab = s.get(B + "/abbonamenti").text
+_li = lambda testo: re.sub(r"\s+", " ", testo[testo.find('class="linguette"'):][:600])
+ok("...linguette «Servizi | Spesa» in Abbonamenti e in Spesa (sul telefono il menu in alto non c'e')",
+   'href="/spesa"' in _li(_ab) and 'href="/abbonamenti" aria-current="page"' in _li(_ab)
+   and 'href="/spesa" aria-current="page"' in _li(r.text) and 'href="/abbonamenti" aria-current' not in _li(r.text), (_li(_ab), _li(r.text)))
+ok("...«L'hai fatto?» in Spesa e in Casa", "L'hai fatto?" in r.text and "L'hai fatto?" in s.get(B + "/").text)
+_oggi = _dt.date.today()
+r = s.get(B + f"/spesa?dal={_oggi.replace(day=1)}&al={_oggi.replace(day=1) + _dt.timedelta(days=400)}&servizio=1&vista=previsto&solo_spesa=1")
+ok("...filtri e periodo dalla richiesta", r.status_code == 200 and "filtri attivi" in r.text)
+_f = s.get(B + "/spesa").text
+ok("...e restano la volta dopo, col riquadro dei filtri chiuso", "filtri attivi" in _f and '<details class="riquadro filtri-spesa">' in _f)
+r = s.get(B + "/spesa?dal=boh&al=2099-99-99"); ok("...date sbagliate: torna al predefinito, niente errore", r.status_code == 200 and "filtri attivi" not in r.text)
+r = s.get(B + f"/spesa?dal={_oggi + _dt.timedelta(days=90)}&al={_oggi - _dt.timedelta(days=90)}"); ok("...dal dopo al: si scambiano", r.status_code == 200 and f"dal {(_oggi - _dt.timedelta(days=90)).strftime('%d/%m/%Y')}" in r.text)
+r = s.get(B + f"/spesa?dal={_oggi.replace(day=1)}&al={_oggi + _dt.timedelta(days=1500)}"); ok("...piu' di 24 mesi: accorciato, e lo dice", r.status_code == 200 and "Al massimo 24 mesi" in r.text)
+r = s.get(B + f"/spesa?mese={_oggi.replace(day=1)}"); ok("...un mese toccato: barre sui giorni ed elenco giorno per giorno", r.status_code == 200 and "giorno per giorno" in r.text and "Tutto il periodo" in r.text)
+s.get(B + f"/spesa?dal={_oggi.replace(day=1)}&al=")
+# perche' e' cambiata: un prezzo cambiato in Abbonamenti
+s.post(B + "/abbonamenti/1", data=dict(stato="attivo", ciclo="mese", prezzo="9,99", rinnovo=str(_oggi + _dt.timedelta(days=3)), csrf=csrf))
+s.get(B + "/spesa")
+s.post(B + "/abbonamenti/1", data=dict(stato="attivo", ciclo="mese", prezzo="12,99", rinnovo=str(_oggi + _dt.timedelta(days=3)), csrf=csrf))
+r = s.get(B + "/spesa"); ok("...prezzo cambiato: «È cambiata» con la causa", "È cambiata" in r.text and "cambiato prezzo" in r.text, re.findall(r"cambiat[^<]*", r.text)[:4])
+# L'hai fatto?
+ids = re.findall(r'action="/spesa/addebito/(\d+)"', s.get(B + "/spesa").text)
+ok("...due addebiti da confermare", len(set(ids)) == 2, ids)
+r = s.post(B + f"/spesa/addebito/{ids[0]}", data=dict(esito="pagato")); ok("...senza CSRF -> 400", r.status_code == 400)
+r = s.post(B + f"/spesa/addebito/{ids[0]}", data=dict(esito="boh", csrf=csrf)); ok("...esito sconosciuto -> 400", r.status_code == 400)
+r = s.post(B + "/spesa/addebito/999999", data=dict(esito="pagato", csrf=csrf)); ok("...addebito che non c'e' -> 400", r.status_code == 400)
+r = s.post(B + f"/spesa/addebito/{ids[0]}", data=dict(esito="pagato", torna="/spesa", csrf=csrf))
+ok("...«Sì, ho pagato»: resta uno da confermare", r.status_code == 200 and len(set(re.findall(r'action="/spesa/addebito/(\d+)"', r.text))) == 1)
+r = s.post(B + f"/spesa/addebito/{ids[1]}", data=dict(esito="annullato", csrf=csrf), allow_redirects=False)
+ok("...«No, non c'è stato»: porta ad Abbonamenti a correggere", r.status_code == 302 and "/abbonamenti?correggi=" in r.headers["Location"], r.headers.get("Location"))
+r = s.get(B + r.headers["Location"]); ok("...con l'invito a correggere", "Hai detto che l'addebito non c'è stato" in r.text)
+ok("...e niente piu' da confermare", "L'hai fatto?" not in s.get(B + "/spesa").text)
+# promemoria
+r = s.get(B + "/impostazioni"); ok("impostazioni: promemoria, predefiniti 15 7 2 0", 'id="promemoria"' in r.text and all(f'value="{g}"' in r.text for g in (15, 7, 2, 0)))
+r = s.post(B + "/impostazioni/promemoria", data=dict(giorni_1="10", cal_1="1", ntfy_1="1", giorni_2="3", cal_2="1", giorni_3="7", togli_3="1", giorni_nuovo="", csrf=csrf))
+ok("...salvati: 10 e 3, il 7 tolto", r.status_code == 200 and 'value="10"' in r.text and 'name="giorni_3"' not in r.text and "Torna ai predefiniti" in r.text)
+r = s.post(B + "/impostazioni/promemoria", data=dict(giorni_1="99", csrf=csrf)); ok("...giorni fuori misura -> 400", r.status_code == 400)
+r = s.post(B + "/impostazioni/promemoria", data=dict(predefiniti="1", csrf=csrf)); ok("...torna ai predefiniti", "Torna ai predefiniti" not in r.text and 'value="15"' in r.text)
+r = s.post(B + "/abbonamenti/1/promemoria", data=dict(giorni_1="5", cal_1="1", csrf=csrf)); ok("promemoria di un servizio: propri", r.status_code == 200 and "propri di" in r.text)
+r = s.post(B + "/abbonamenti/1/promemoria", data=dict(come_generali="1", csrf=csrf)); ok("...e di nuovo come in Impostazioni", "propri di" not in r.text)
+r = s.post(B + "/abbonamenti/999999/promemoria", data=dict(csrf=csrf)); ok("...servizio che non c'e' -> 404", r.status_code == 404)
 # rimandare un titolo dal piano (17/10)
 r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="gratis", torna="/piano", csrf=csrf))
 ok("rimanda «solo se gratis»: torna al piano, il titolo e' fra i rimandati", r.status_code == 200 and 'id="rimandati"' in r.text and "solo se gratis" in r.text)
@@ -140,6 +215,18 @@ r = s.post(B + "/rimanda", data=dict(titolo="tv:99999", modo="gratis", csrf=csrf
 r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="gratis")); ok("rimanda senza CSRF -> 400", r.status_code == 400)
 r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="no", torna="/piano", csrf=csrf))
 ok("rimettilo nel piano: sparisce dai rimandati", r.status_code == 200 and 'id="rimandati"' not in r.text)
+# «Rimanda» anche dalla scheda e accanto ai titoli del Piano (17/11)
+t1 = s.get(B + "/t/tv/1").text
+ok("scheda: «Rimanda nel piano» con le due scelte, che tornano alla scheda", "Rimanda nel piano" in t1 and 'value="gratis"' in t1
+   and 'id="rimanda-scheda"' in t1 and 'name="torna" value="/t/tv/1"' in t1, t1.count("Rimanda"))
+pi = s.get(B + "/piano").text
+ids = re.findall(r'id="(rimanda-[^"]+)"', pi)
+ok("piano: «Rimanda» accanto ai titoli dei mesi da pagare, id dei campi data tutti diversi",
+   'class="rimanda-riga"' in pi and len(ids) == len(set(ids)), (pi.count('class="rimanda-riga"'), len(ids), len(set(ids))))
+r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="data", data=(_dt.date.today() + _dt.timedelta(days=40)).isoformat(), torna="/t/tv/1", csrf=csrf))
+ok("...rimandato dalla scheda: si torna alla scheda, che lo dice e non ripropone il modulo",
+   r.status_code == 200 and "Rimandato nel piano: non prima del" in r.text and 'id="rimanda-scheda"' not in r.text)
+r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="no", torna="/t/tv/1", csrf=csrf)); ok("...e rimesso", 'id="rimanda-scheda"' in r.text)
 r = s.post(B + "/piano/visto", data=dict(torna="/piano", csrf=csrf)); ok("«Va bene così»: torna al piano senza avviso", r.status_code == 200 and "Il piano è cambiato" not in r.text)
 r = s.post(B + "/piano/visto", data=dict(torna="//esterno.example", csrf=csrf), allow_redirects=False)
 ok("«Va bene così»: niente redirect fuori dal sito", r.status_code == 302 and r.headers["Location"].endswith("/piano"))
@@ -147,9 +234,10 @@ r = s.post(B + "/piano", data=dict(ore=12, csrf=csrf)); ok("ore al mese salvate"
 r = s.post(B + "/piano", data=dict(ore=0, csrf=csrf)); ok("ore non valide -> 400", r.status_code == 400)
 r = s.post(B + "/piano", data=dict(ore=12)); ok("piano: POST senza CSRF -> 400", r.status_code == 400)
 r = s.post(B + "/piano", data=dict(azione="calendario", csrf=csrf)); ok("aggiorna calendario senza conf: la pagina regge", r.status_code == 200 and "Cosa fare adesso" in r.text)
-r = s.post(B + "/abbonamenti/1", data=dict(stato="attivo", ciclo="mese", prezzo="13,99", rinnovo="2026-12-15", csrf=csrf))
+_rin = _dt.date.today() + _dt.timedelta(days=27)       # rinnovo sempre nel futuro: la prova non invecchia
+r = s.post(B + "/abbonamenti/1", data=dict(stato="attivo", ciclo="mese", prezzo="13,99", rinnovo=_rin.isoformat(), csrf=csrf))
 r = s.post(B + "/abbonamenti/1/fatto", data=dict(azione="disdetto", torna="/abbonamenti", csrf=csrf))
-ok("«L'ho disdetto»: disdetto fino al giorno prima del rinnovo", r.status_code == 200 and "Disdetto" in r.text and "14/12/2026" in r.text, re.findall(r"Disdetto[^<]*", r.text)[:2])
+ok("«L'ho disdetto»: disdetto fino al giorno prima del rinnovo", r.status_code == 200 and "Disdetto" in r.text and (_rin - _dt.timedelta(days=1)).strftime("%d/%m/%Y") in r.text, re.findall(r"Disdetto[^<]*", r.text)[:2])
 r = s.post(B + "/abbonamenti/1/fatto", data=dict(azione="disdetto", csrf=csrf)); ok("disdire un disdetto -> 400", r.status_code == 400)
 r = s.post(B + "/abbonamenti/1/fatto", data=dict(azione="attivato", torna="/abbonamenti", csrf=csrf))
 ok("«L'ho attivato oggi»: attivo, rinnovo fra un mese", r.status_code == 200 and "Attivo · rinnovo" in r.text, re.findall(r"Attivo[^<]*", r.text)[:2])
@@ -163,6 +251,53 @@ ok("pausa prolungata: data nuova, una proroga in meno (ne restano 0)", "In pausa
 r = s.post(B + "/abbonamenti/1", data=dict(stato="pausa", ciclo="mese", pausa_fino="2030-04-15", pausa_proroghe="", csrf=csrf))
 r = s.post(B + "/abbonamenti/1/fatto", data=dict(azione="prolungata", fino="2030-07-15", torna="/abbonamenti", csrf=csrf))
 ok("proroghe non note: dopo una proroga restano non note", "In pausa fino al 15/07/2030" in r.text and "proroghe rimaste" not in r.text, re.findall(r"In pausa[^<]*", r.text)[:2])
+# offerta e pass
+r = s.post(B + "/abbonamenti/2", data=dict(stato="attivo", ciclo="mese", prezzo="7,49", prezzo_offerta="3,49", offerta_fino="2030-03-10",
+                                          offerta_vincolo="1", rinnovo="2030-01-10", csrf=csrf))
+ok("offerta dal modulo: scontato fino al giorno, poi il pieno, vincolato", r.status_code == 200 and "3,49 € fino al 10/03/2030, poi 7,49 €/mese" in r.text
+   and "vincolato" in r.text, re.findall(r"3,49[^<]*", r.text)[:2])
+ok("...i campi tornano compilati", 'name="prezzo_offerta" inputmode="decimal" value="3,49"' in r.text and 'name="offerta_fino" value="2030-03-10"' in r.text)
+r = s.post(B + "/abbonamenti/2", data=dict(stato="attivo", ciclo="mese", prezzo="7,49", prezzo_offerta="3,49", csrf=csrf)); ok("offerta senza data -> 400", r.status_code == 400)
+r = s.post(B + "/abbonamenti/2", data=dict(stato="attivo", ciclo="mese", prezzo="7,49", prezzo_offerta="3,49", offerta_fino="2030-03-10", offerta_vincolo="1", rinnovo="2030-01-10", csrf=csrf))
+r = s.post(B + "/abbonamenti/2", data=dict(stato="attivo", ciclo="mese", prezzo="7,49", prezzo_offerta="", offerta_fino="2030-03-10", offerta_vincolo="1", rinnovo="2030-01-10", csrf=csrf))
+ok("...offerta tolta: niente data né vincolo", "fino al 10/03/2030" not in r.text and "· vincolato" not in r.text and "7,49 €/mese" in r.text)
+ok("Sport: «solo spesa» in Abbonamenti", "NOW Sport" in r.text and "solo spesa" in r.text)
+ok("...e non nel piano", "NOW Sport" not in s.get(B + "/piano").text)
+# offerte da valutare
+r = s.post(B + "/abbonamenti/3/offerte", data=dict(azione="aggiungi", prezzo="3", mesi="6", csrf=csrf))
+_t = re.search(r'name="azione" value="togli"><input type="hidden" name="offerta" value="(\d+)"', r.text)
+ok("offerta tolta", bool(_t) and "3,00 € al mese per 6 mesi" not in s.post(B + "/abbonamenti/3/offerte", data=dict(azione="togli", offerta=_t.group(1) if _t else 0, csrf=csrf)).text)
+r = s.post(B + "/abbonamenti/2/offerte", data=dict(azione="aggiungi", prezzo="3,49", mesi="12", attivabile_fino="2030-12-31", note="solo nuovi clienti", csrf=csrf))
+ok("offerta da valutare aggiunta", r.status_code == 200 and "3,49 € al mese per 12 mesi · fino al 31/12/2030 · solo nuovi clienti" in r.text, re.findall(r"3,49 € al mese[^<]*", r.text)[:2])
+ok("...mesi o prezzo sbagliati -> 400", s.post(B + "/abbonamenti/2/offerte", data=dict(azione="aggiungi", prezzo="3,49", mesi="0", csrf=csrf)).status_code == 400
+   and s.post(B + "/abbonamenti/2/offerte", data=dict(azione="aggiungi", prezzo="boh", mesi="12", csrf=csrf)).status_code == 400)
+ok("...su un servizio fuori dal piano -> 400", s.post(B + "/abbonamenti/6/offerte", data=dict(azione="aggiungi", prezzo="1", mesi="12", csrf=csrf)).status_code == 400)
+r = s.get(B + "/piano")
+ok("...nel Piano, «Offerte da valutare» col verdetto e la stima prudente", "Offerte da valutare" in r.text and ("conviene</span>" in r.text)
+   and "prudente: oltre il piano" in r.text, re.findall(r"Col vincolo[^<]*", r.text)[:1])
+r = s.post(B + "/impostazioni", data=dict(azione="offerte_stima", stima="lungo", csrf=csrf))
+ok("Impostazioni: stima «piano allungato» salvata", 'value="lungo" checked' in r.text)
+ok("...e il Piano la usa", "piano allungato fino alla fine del vincolo" in s.get(B + "/piano").text)
+ok("...valore non valido -> 400", s.post(B + "/impostazioni", data=dict(azione="offerte_stima", stima="boh", csrf=csrf)).status_code == 400)
+s.post(B + "/impostazioni", data=dict(azione="offerte_stima", stima="prudente", csrf=csrf))
+_of = re.search(r'name="azione" value="attivata"><input type="hidden" name="offerta" value="(\d+)"', s.get(B + "/abbonamenti").text)
+ok("...c'è «l'ho attivata»", bool(_of))
+if _of:
+    r = s.post(B + "/abbonamenti/2/offerte", data=dict(azione="attivata", offerta=_of.group(1), csrf=csrf))
+    ok("«l'ho attivata» su un abbonamento pagato: offerta dal rinnovo, 12 addebiti scontati, vincolata, tolta dalle disponibili",
+       "3,49 € fino al 10/12/2030, poi 7,49 €/mese · vincolato" in r.text and "3,49 € al mese per 12 mesi" not in r.text, re.findall(r"3,49 €[^<]*", r.text)[:3])
+r = s.get(B + "/t/movie/3")
+ok("scheda di un film su NOW: basta Cinema+Entertainment, automatico", "basta <b>NOW Cinema+Entertainment</b>" in r.text and "automatico: è un film" in r.text
+   and "NOW Entertainment" not in r.text.split('id="dove"')[1].split("</ul>")[0], re.findall(r"basta[^\n]*", r.text)[:2])
+_ent = re.search(r'name="azione" value="pass"><input type="hidden" name="servizio" value="(\d+)">\s*<button class="collegamento">basta NOW Entertainment', r.text)
+ok("...c'è «basta NOW Entertainment»", bool(_ent))
+if _ent:
+    r = s.post(B + "/t/movie/3", data=dict(azione="pass", servizio=_ent.group(1), csrf=csrf))
+    ok("...scelto a mano: basta Entertainment, scelto da te, e nella lista ci sono tutti e due",
+       "basta <b>NOW Entertainment</b>" in r.text and "scelto da te" in r.text and "NOW Entertainment" in r.text.split('id="dove"')[1].split("</ul>")[0])
+    r = s.post(B + "/t/movie/3", data=dict(azione="pass", servizio="", csrf=csrf))
+    ok("...torna all'automatico", "automatico: è un film" in r.text)
+ok("pass di un titolo non su NOW -> 400", s.post(B + "/t/tv/1", data=dict(azione="pass", servizio=_ent.group(1) if _ent else "1", csrf=csrf)).status_code == 400)
 r = s.get(B + "/piano"); ok("piano con un servizio in pausa", r.status_code == 200)
 r = s.post(B + "/abbonamenti/1/fatto", data=dict(azione="ripreso", torna="/abbonamenti", csrf=csrf))
 ok("ripreso dalla pausa: attivo, rinnovo fra un mese", "Attivo · rinnovo" in r.text and not re.search(r"In pausa fino al \d", r.text))

@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% import "_macro.html" as mm %}
+{% block titolo %}Spesa · Abbonamenti · Palinsesto{% endblock %}
+{% block corpo %}
+<h1 class="pagina-titolo">Abbonamenti</h1>
+{{ mm.linguette('spesa') }}
+
+{% if da_confermare %}
+<section class="riquadro da-confermare" id="confermare">
+  <h2>L'hai fatto?</h2>
+  {% for a in da_confermare %}
+  <div class="conferma">
+    <p><b>{{ a.nome }}</b> si è rinnovato il {{ a.giorno|gm }}{% if a.importo %} ({{ a.importo|euro }}){% endif %}, ma il piano diceva: «{{ a.evitabile }}».</p>
+    <form method="post" action="{{ url_for('spesa_addebito', aid=a.id) }}" class="in-riga">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="torna" value="/spesa">
+      <button class="primario" name="esito" value="pagato">Sì, ho pagato</button>
+      <button class="tenue" name="esito" value="annullato">No, non c'è stato</button>
+    </form>
+    <small>«No» lo toglie dai conti e apre Abbonamenti: segna lì come sta davvero {{ a.nome }}.</small>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+<div class="selettori">
+  <nav class="linguette piccole" aria-label="Scenario">
+    <a href="{{ url_for('spesa_pagina', scenario='piano', mese=mese.isoformat() if zoom else None) }}" {% if scen == 'piano' %}aria-current="page"{% endif %}>Col piano</a>
+    <a href="{{ url_for('spesa_pagina', scenario='senza', mese=mese.isoformat() if zoom else None) }}" {% if scen == 'senza' %}aria-current="page"{% endif %}>Se non cambi niente</a>
+  </nav>
+  <nav class="linguette piccole" aria-label="Vista">
+    <a href="{{ url_for('spesa_pagina', modo='calendario', mese=mese.isoformat() if zoom else None) }}" {% if filtri.modo == 'calendario' %}aria-current="page"{% endif %}>Calendario</a>
+    <a href="{{ url_for('spesa_pagina', modo='tabella') }}" {% if filtri.modo == 'tabella' %}aria-current="page"{% endif %}>Tabella</a>
+  </nav>
+</div>
+
+<details class="riquadro filtri-spesa">
+  <summary><b>Periodo e filtri</b> <small class="in-riga">dal {{ r.dal|gm }} al {{ r.al|gm }}{% if filtri.servizi or filtri.stati or filtri.solo_spesa or filtri.vista != 'tutto' %} · filtri attivi{% endif %}</small></summary>
+  <form method="get" action="{{ url_for('spesa_pagina') }}" class="form-filtri">
+    <label>Dal<input type="date" name="dal" value="{{ r.dal.isoformat() }}" required></label>
+    <label>Al<input type="date" name="al" value="{{ r.al.isoformat() }}" required></label>
+    <fieldset><legend>Servizi</legend>
+      {% for s in servizi %}<label><input type="checkbox" name="servizio" value="{{ s.id }}" {% if s.id in filtri.servizi %}checked{% endif %}> {{ s.nome }}</label>{% endfor %}
+      <small>Nessuno spuntato: tutti quelli che segui.</small></fieldset>
+    <fieldset><legend>Stato di oggi</legend>
+      {% for k, n in STATI.items() %}<label><input type="checkbox" name="stato" value="{{ k }}" {% if k in filtri.stati %}checked{% endif %}> {{ n }}</label>{% endfor %}
+      <small>Nessuno spuntato: tutti.</small></fieldset>
+    <fieldset><legend>Mesi</legend>
+      {% for k, n in [('tutto', 'Tutti'), ('speso', 'Solo speso (fino a oggi)'), ('previsto', 'Solo previsto (da oggi)')] %}
+      <label><input type="radio" name="vista" value="{{ k }}" {% if filtri.vista == k %}checked{% endif %}> {{ n }}</label>{% endfor %}
+      <label><input type="checkbox" name="solo_spesa" value="1" {% if filtri.solo_spesa %}checked{% endif %}> Solo i servizi che nel periodo costano</label></fieldset>
+    <button class="primario">Mostra</button>
+    <a class="collegamento" href="{{ url_for('spesa_pagina', dal=r.oggi.replace(day=1).isoformat(), al='') }}">Ricomincia: da questo mese, sei mesi</a>
+  </form>
+  {% if troppo %}<p class="nota">Al massimo {{ 24 }} mesi alla volta: l'intervallo è stato accorciato.</p>{% endif %}
+</details>
+
+{% macro campione(stato) %}<svg class="campione" viewBox="0 0 16 10" aria-hidden="true"><rect class="tr st-{{ stato }}" x="0" y="0" width="16" height="10" rx="2"/></svg>{% endmacro %}
+{% macro casella(stato) %}<span class="campione-casella st-{{ stato }}" aria-hidden="true"></span>{% endmacro %}
+{% set NOMI_STATO = {'attivo': 'attivo', 'pausa': 'in pausa', 'disdetto': 'disdetto, ancora utile', 'no': 'non abbonato', 'oltre': 'oltre il piano', 'ignoto': 'non registrato'} %}
+
+{% if not r.righe %}
+<p class="vuoto">Nessun servizio con questi filtri.</p>
+{% elif filtri.modo == 'calendario' %}
+{# --- Calendario: una barra per servizio, i colori dicono lo stato, i pallini gli addebiti --- #}
+<section class="linea riquadro" aria-label="Abbonamenti nel tempo">
+  {% if zoom %}<p class="linea-zoom"><a href="{{ url_for('spesa_pagina') }}">‹ Tutto il periodo</a> <b>{{ MESI[mese.month - 1]|capitalize }} {{ mese.year }}</b></p>{% endif %}
+  <svg class="defs" width="0" height="0" aria-hidden="true"><defs>
+    <pattern id="righe-disdetto" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="righe-fondo" width="6" height="6"/><rect class="righe-tratto" width="3" height="6"/></pattern>
+    <pattern id="righe-ignoto" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(135)"><rect class="righe-ignoto" width="1.5" height="6"/></pattern>
+  </defs></svg>
+  <div class="linea-riga linea-testa">
+    <span class="linea-nome"></span>
+    <svg class="linea-asse" width="100%" height="22" role="presentation">
+      {% for x in lin.tacche %}
+      <line class="tacca" x1="{{ x.sinistra }}%" x2="{{ x.sinistra }}%" y1="14" y2="22"/>
+      {% if x.mese %}<a href="{{ url_for('spesa_pagina', mese=x.mese.isoformat()) }}#giorni"><title>{{ MESI[x.mese.month - 1]|capitalize }} {{ x.mese.year }}: tocca per i giorni</title><text x="{{ x.sinistra + x.larghezza / 2 }}%" y="12" text-anchor="middle">{{ x.testo }}</text></a>
+      {% else %}<text x="{{ x.sinistra }}%" y="12" dx="2">{{ x.testo }}</text>{% endif %}
+      {% endfor %}
+      {% if lin.oggi is not none %}<text class="oggi-testo" x="{{ lin.oggi }}%" y="21" text-anchor="middle">oggi</text>{% endif %}
+    </svg>
+  </div>
+  {% for riga in lin.righe %}
+  <div class="linea-riga">
+    <span class="linea-nome"><b>{{ riga.s.nome }}</b><small>{{ STATI[riga.stato_oggi] }}</small></span>
+    <svg class="linea-binario" width="100%" height="30" role="img" aria-label="{{ riga.s.nome }}">
+      <line class="binario" x1="0" x2="100%" y1="15" y2="15"/>
+      {% for x in riga.tratti %}{% if x.stato not in ('no',) %}
+      <rect class="tr st-{{ x.stato }}{{ ' futuro' if x.futuro }}" x="{{ x.sinistra }}%" y="7" width="{{ x.larghezza }}%" height="16" rx="3"><title>{{ x.titolo }}</title></rect>
+      {% endif %}{% endfor %}
+      {% if lin.oggi is not none %}<line class="oggi" x1="{{ lin.oggi }}%" x2="{{ lin.oggi }}%" y1="0" y2="30"/>{% endif %}
+      {% for x in riga.punti %}
+      <a href="{{ url_for('spesa_pagina', mese=x.giorno.replace(day=1).isoformat()) }}#g-{{ x.giorno.isoformat() }}">
+        <title>{{ x.titolo }}</title>
+        <circle class="pt p-{{ x.tipo }}" cx="{{ x.sinistra }}%" cy="15" r="{{ 7 if x.tipo == 'evitabile' else 5 }}"/>
+        {% if x.tipo == 'evitabile' %}<text class="pt-segno" x="{{ x.sinistra }}%" y="19" text-anchor="middle">!</text>{% endif %}
+      </a>
+      {% endfor %}
+    </svg>
+  </div>
+  {% endfor %}
+  {% if not zoom and lin.tacche|length <= 9 %}
+  {% set per_mese = {} %}{% for m in r.mesi %}{% set _ = per_mese.update({m.k: m}) %}{% endfor %}
+  <div class="linea-riga linea-totali">
+    <span class="linea-nome"><b>Mese</b><small>{{ 'col piano' if scen == 'piano' else 'se non cambi' }}</small></span>
+    <svg class="linea-asse" width="100%" height="34" role="presentation">
+      {% for x in lin.tacche %}{% set m = per_mese.get(x.mese.strftime('%Y-%m')) %}
+      {% set v = (m.piano if scen == 'piano' else m.senza) if m else none %}
+      <text x="{{ x.sinistra + x.larghezza / 2 }}%" y="14" text-anchor="middle">{{ (v|euro).replace(' €', '') if v is not none else '—' }}</text>
+      {% set cum = (m.cum_piano if scen == 'piano' else m.cum_senza) if m else none %}
+      <text class="tenue" x="{{ x.sinistra + x.larghezza / 2 }}%" y="30" text-anchor="middle">{{ (cum|euro).replace(' €', '') if cum is not none else '' }}</text>
+      {% endfor %}
+    </svg>
+  </div>
+  <p class="nota linea-nota">Sotto le barre: la spesa del mese e, in chiaro, il totale progressivo (euro).</p>
+  {% endif %}
+</section>
+<p class="legenda nota">
+  {{ campione('attivo') }} attivo · {{ campione('pausa') }} in pausa · {{ campione('disdetto') }} disdetto, ancora utile · <span class="binario-campione"></span> non abbonato · {{ campione('ignoto') }} non registrato{% if scen == 'piano' %} · {{ campione('oltre') }} oltre il piano{% endif %}.
+  Colori pieni fino a oggi, più chiari dopo: {{ 'quello che succede seguendo il piano' if scen == 'piano' else 'quello che succede lasciando tutto com\'è' }}.
+  <span class="pt-campione p-speso"></span> pagato · <span class="pt-campione p-evitabile">!</span> pagato ma evitabile · <span class="pt-campione p-previsto"></span> previsto.
+  Tocca un mese o un pallino per i giorni.
+</p>
+{% else %}
+{# --- Tabella: gli stessi conti, mese per mese, secondo lo scenario scelto --- #}
+<div class="tabella-spesa-scorri">
+<table class="tabella-spesa">
+  <thead><tr><th scope="col">Servizio</th>
+    {% for m in r.mesi %}<th scope="col" class="{{ 'corrente' if m.corrente }}"><a href="{{ url_for('spesa_pagina', mese=m.mese.isoformat()) }}#giorni" title="{{ MESI[m.mese.month - 1] }} giorno per giorno">{{ m.nome }}</a></th>{% endfor %}
+    <th scope="col">Totale</th></tr></thead>
+  <tbody>
+  {% for riga in r.righe %}
+  <tr><th scope="row">{{ riga.s.nome }}<small>{{ STATI[riga.stato_oggi] }}</small></th>
+    {% for m in r.mesi %}{% set x = riga.celle[m.k] %}{% set st = x.stato if scen == 'piano' else x.stato_senza %}{% set prev = x.piano if scen == 'piano' else x.senza %}{% set parte = x.parte if scen == 'piano' else x.parte_senza %}
+    <td class="st-{{ st or 'ignoto' }}{{ ' corrente' if m.corrente }}" title="{{ NOMI_STATO[st or 'ignoto'] }}{{ ', ' ~ parte if parte }}">
+      {% if m.non_registrato %}<span class="tenue">non reg.</span>
+      {% elif st == 'oltre' %}<span class="tenue">oltre il piano</span>
+      {% else %}
+        {% if x.n_speso %}<b>{{ x.speso|euro }}</b>{% if x.evitabile %}<span class="evitabile">! evitabile</span>{% endif %}{% endif %}
+        {% if prev %}<span class="previsto">{{ prev|euro }}</span>{% endif %}
+        {% if not x.n_speso and not prev %}<span class="tenue">—</span>{% endif %}
+        {% if st in ('attivo', 'pausa', 'disdetto') %}<small class="stato-cella">{{ {'attivo': 'attivo', 'pausa': 'pausa', 'disdetto': 'disdetto'}[st] }}{{ (', ' if st == 'disdetto' else ' ') ~ parte if parte }}</small>{% endif %}
+      {% endif %}
+    </td>{% endfor %}
+    <td class="totale"><b>{{ (riga.speso + (riga.piano if scen == 'piano' else riga.senza))|euro }}</b></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr><th scope="row">Speso</th>{% for m in r.mesi %}<td>{% if m.non_registrato %}<span class="tenue">non reg.</span>{% elif m.passato or m.corrente %}{{ m.speso|euro }}{% if m.evitabile %}<small class="allarme">! {{ m.evitabile|euro }} evitabili</small>{% endif %}{% else %}<span class="tenue">—</span>{% endif %}</td>{% endfor %}<td><b>{{ r.tot_speso|euro }}</b></td></tr>
+    <tr><th scope="row">Totale del mese</th>{% for m in r.mesi %}{% set v = m.piano if scen == 'piano' else m.senza %}<td>{% if m.non_registrato %}<span class="tenue">non reg.</span>{% elif v is none %}<span class="tenue">oltre il piano</span>{% else %}{{ v|euro }}{% endif %}</td>{% endfor %}<td><b>{{ (r.tot_piano if scen == 'piano' else r.tot_senza)|euro }}</b></td></tr>
+    <tr class="cumulato"><th scope="row">Progressivo</th>{% for m in r.mesi %}{% set v = m.cum_piano if scen == 'piano' else m.cum_senza %}<td>{{ v|euro if v is not none else '—' }}</td>{% endfor %}<td></td></tr>
+  </tfoot>
+</table>
+</div>
+<p class="legenda nota">
+  {{ casella('attivo') }} attivo · {{ casella('pausa') }} in pausa · {{ casella('disdetto') }} disdetto, ancora utile · {{ casella('no') }} non abbonato · {{ casella('ignoto') }} non registrato{% if scen == 'piano' %} · {{ casella('oltre') }} oltre il piano{% endif %}.
+  Il colore è lo stato del mese; se vale solo per una parte, sotto c'è per quali giorni («attivo dal 15», «disdetto, finisce il 2»).
+  In grassetto quanto hai <b>pagato</b> (registrato), <span class="evitabile">! evitabile</span> se il piano diceva di evitarlo; in chiaro <span class="previsto">il previsto</span> {{ 'seguendo il piano' if scen == 'piano' else 'lasciando tutto com\'è' }}.
+  Lo storico comincia il {{ r.storico_dal|gm }}: i mesi prima sono «non registrati». Tocca un mese per i giorni.
+</p>
+{% endif %}
+
+{% set risparmio = (r.tot_senza_piano - r.tot_piano)|round(2) %}
+<section class="riepilogo-spesa">
+  <p class="riquadro"><small>Speso dal {{ r.dal|gm }}</small><b>{{ r.tot_speso|euro }}</b>
+    {% if r.dal < r.storico_dal %}<small>registrato dal {{ r.storico_dal|gm }}</small>{% endif %}</p>
+  {% if scen == 'piano' %}
+  <p class="riquadro"><small>Col piano, al {{ (r.al if r.piano_completo else r.fine_piano)|gm }}</small><b>{{ r.tot_piano|euro }}</b>
+    {% if not r.piano_completo %}<small>il piano arriva al {{ r.fine_piano|gm }}</small>{% endif %}</p>
+  {% else %}
+  <p class="riquadro"><small>Se non cambi niente, al {{ r.al|gm }}</small><b>{{ r.tot_senza|euro }}</b></p>
+  {% endif %}
+  <p class="riquadro {{ 'bene' if risparmio > 0 }}"><small>Seguendo il piano risparmi</small><b>{{ risparmio|euro if risparmio > 0 else '0,00 €' }}</b>
+    <small>fino al {{ ([r.al, r.fine_piano]|min)|gm }}: {{ r.tot_piano|euro }} invece di {{ r.tot_senza_piano|euro }}</small></p>
+  <p class="riquadro {{ 'male' if r.tot_evitabile }}"><small>Speso in più del piano</small><b>{{ r.tot_evitabile|euro }}</b>
+    {% if r.n_da_confermare %}<small>{{ r.n_da_confermare }} da confermare</small>{% endif %}</p>
+</section>
+
+<p class="nota">Calcolata adesso, alle {{ adesso.strftime('%H:%M') }}{% if ultimo_giro %}, con le date e le disponibilità del giro del {{ ultimo_giro[:10]|gm }} alle {{ ultimo_giro[11:16] }}{% endif %}. Ai prezzi segnati oggi in <a href="{{ url_for('abbonamenti') }}">Abbonamenti</a>: un rincaro si vede solo quando lo aggiorni lì.</p>
+
+{% if cambio %}
+<section class="riquadro cambio-spesa">
+  <h2>È cambiata il {{ cambio.quando[:10]|gm }} alle {{ cambio.quando[11:16] }}</h2>
+  <p>Rispetto al {{ cambio.da[:10]|gm }} alle {{ cambio.da[11:16] }}, per questo stesso periodo:
+    {% for nome, k in [('col piano', 'piano'), ('se non cambi niente', 'senza'), ('speso', 'speso')] %}{% if cambio[k] %}
+    {{ nome }} <b>{{ '+' if cambio[k] > 0 }}{{ cambio[k]|euro }}</b>{{ ';' }}{% endif %}{% endfor %}</p>
+  {% if cambio.cause %}
+  <p>Nel frattempo:</p>
+  <ul class="piccola-lista">{% for x in cambio.cause %}<li>{{ x.testo }} <small class="in-riga">{{ x.quando[:10]|gm }} {{ x.quando[11:16] }}</small></li>{% endfor %}
+    {% if cambio.altre %}<li>…e altre {{ cambio.altre }} modifiche prima</li>{% endif %}</ul>
+  {% else %}
+  <p class="nota">Nessuna modifica registrata nel frattempo: è cambiata col passare dei giorni (un addebito registrato, il piano che avanza di un periodo).</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if mese and r.righe %}
+<section class="riquadro giorni-spesa" id="giorni">
+  <h2>{{ MESI[mese.month - 1]|capitalize }} {{ mese.year }}, giorno per giorno</h2>
+  <p class="nota">{{ 'Col piano' if scen == 'piano' else 'Se non cambi niente' }}.{% if not zoom and filtri.modo == 'calendario' %} <a href="{{ url_for('spesa_pagina', mese=mese.isoformat()) }}">Allarga le barre su questo mese ›</a>{% endif %}</p>
+  {% if giorni %}
+  <ul class="giorni-elenco">
+    {% for g, voci in giorni %}<li id="g-{{ g.isoformat() }}" class="{{ 'oggi' if g == r.oggi }}"><b>{{ g.day }} {{ MESI[g.month - 1][:3] }}{{ ' · oggi' if g == r.oggi }}</b>
+      <ul>{% for v in voci %}<li><span class="pt-campione p-{{ v.tipo }}">{{ '!' if v.tipo == 'evitabile' }}</span>{{ v.testo }}</li>{% endfor %}</ul></li>{% endfor %}
+  </ul>
+  {% else %}<p class="vuoto">Niente da segnalare in questo mese.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

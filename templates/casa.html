@@ -7,6 +7,23 @@
 
 {% set torna = '/' %}{% include "_piano_cambiato.html" %}
 
+{% if da_confermare %}
+<section class="riquadro da-confermare">
+  <h2>L'hai fatto?</h2>
+  {% for a in da_confermare %}
+  <div class="conferma">
+    <p><b>{{ a.nome }}</b> si è rinnovato il {{ a.giorno|gm }}{% if a.importo %} ({{ a.importo|euro }}){% endif %}, ma il piano diceva: «{{ a.evitabile }}».</p>
+    <form method="post" action="{{ url_for('spesa_addebito', aid=a.id) }}" class="in-riga">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="torna" value="/">
+      <button class="primario" name="esito" value="pagato">Sì, ho pagato</button>
+      <button class="tenue" name="esito" value="annullato">No, non c'è stato</button>
+    </form>
+  </div>
+  {% endfor %}
+  <a class="collegamento" href="{{ url_for('spesa_pagina') }}">vedi la spesa ›</a>
+</section>
+{% endif %}
+
 {% if vuoto %}
 <section class="benvenuto riquadro">
   <h1>Comincia da qui</h1>

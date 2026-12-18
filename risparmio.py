@@ -31,7 +31,8 @@ def chiave(oggi, p):
     risultato si riusa invece di ricalcolarlo."""
     dati = (str(oggi), p["spesa"], [str(a) for a in p["per"]],
             sorted((k, str(v)) for k, v in p["pagato_iniziale"].items()),
-            sorted((sid, s["prezzo"], s["ciclo"]) for sid, s in p["servizi"].items()),
+            sorted((sid, s["prezzo"], s["ciclo"], s["prezzo_offerta"], s["offerta_fino"], s["offerta_vincolo"], s["livello_di"])
+                   for sid, s in p["servizi"].items()),
             [(q["i"], q["disponibili"], q["ore"], [(x["s"]["id"], x["azione"], [(y["t"]["id"], y["cosa"], y["ore"], str(y["pronto"]),
                tuple(sorted(y["dove"]))) for y in x["titoli"]]) for x in q["voci"]]) for q in p["periodi"]])
     return hashlib.sha256(repr(dati).encode()).hexdigest()[:20]
@@ -130,8 +131,13 @@ class Modello:
         self.utili = {sid for z in self.pezzi for sid in z["dove"]}
         self.annuale = {sid for sid in self.utili if self.serv[sid]["ciclo"] == "anno"}
         # le coppie che si possono pagare: non gia' coperte, con qualcosa di pronto
+        # livelli alternativi dello stesso servizio (pass): mai due pagati nello stesso periodo;
+        # quelli bloccati da un livello vincolato non si pagano finche' dura il vincolo
+        self.gruppo = logica.gruppi(self.serv)
+        self.bloccati = p.get("bloccati", frozenset())
         self.coppie = [(sid, i) for i in range(n) for sid in sorted(self.utili)
-                       if not self.coperto(sid, i) and any(sid in z["dove"] and self.pronto_da[k] <= i for k, z in enumerate(self.pezzi))]
+                       if not self.coperto(sid, i) and (sid, i) not in self.bloccati
+                       and any(sid in z["dove"] and self.pronto_da[k] <= i for k, z in enumerate(self.pezzi))]
         # come nel piano: un mensile attivato nel periodo in corso vale 30 giorni da oggi,
         # e copre anche il periodo dopo se ne prende almeno meta'
         o = p.get("oggi") or oggi or self.per[0][0]
@@ -142,8 +148,12 @@ class Modello:
     def coperto(self, sid, i):
         return sid in self.pagato and self.pagato[sid] >= self.per[i][0] + dt.timedelta(days=logica.PIANO_GIORNI // 2)
 
-    def prezzo(self, sid):
-        return logica.prezzo_mese(self.serv[sid], self.medio)[0]
+    def prezzo(self, sid, i):
+        """Il prezzo di un mese pagato nel periodo i (con l'offerta, se c'e')."""
+        return logica.prezzo_mese(self.serv[sid], self.medio, self.per[i][0])[0]
+
+    def prezzo_min(self, sid):
+        return min(self.prezzo(sid, i) for i in range(self.n))
 
     def periodi_di(self, sid, i):
         """I periodi che una coppia pagata rende usabili."""
@@ -160,9 +170,23 @@ class Modello:
         return su
 
     def costo(self, scelte):
-        return round(sum(self.prezzo(sid) for sid, _ in scelte), 2)
+        return round(sum(self.prezzo(sid, i) for sid, i in scelte), 2)
 
-    def fattibile(self, scelte):
+    def insieme(self, scelte):
+        """Due livelli dello stesso gruppo pagati nello stesso periodo?"""
+        visti = set()
+        for sid, i in scelte:
+            if sid in self.gruppo:
+                if (self.gruppo[sid], i) in visti:
+                    return True
+                visti.add((self.gruppo[sid], i))
+        return False
+
+    def fattibile(self, scelte, rilassato=False):
+        """Si vede tutto? `rilassato`: senza la regola dei livelli, per sapere se
+        un ramo puo' ancora riuscire accendendo tutto il resto."""
+        if self.gruppo and not rilassato and self.insieme(scelte):
+            return False, {}
         su = self.attivi(scelte)
         archi = [[i for i in range(self.pronto_da[k], self.n) if su[i] & set(z["dove"])] for k, z in enumerate(self.pezzi)]
         f, usato = _flusso(self.domanda, archi, self.capacita)
@@ -180,20 +204,20 @@ def migliora(p, oggi=None):
     scelte = list(m.del_piano)
     if not m.fattibile(scelte)[0]:
         return None
-    candidate = sorted(set(m.coppie) | set(scelte), key=lambda y: (m.prezzo(y[0]), y[1]))
+    candidate = sorted(set(m.coppie) | set(scelte), key=lambda y: (m.prezzo(*y), y[1]))
     migliorato = True
     while migliorato:
         migliorato = False
-        for a in sorted(scelte, key=lambda y: -m.prezzo(y[0])):            # 1) togliere
+        for a in sorted(scelte, key=lambda y: -m.prezzo(*y)):              # 1) togliere
             prova = [x for x in scelte if x != a]
             if m.fattibile(prova)[0]:
                 scelte, migliorato = prova, True
                 break
         if migliorato:
             continue
-        for a in sorted(scelte, key=lambda y: -m.prezzo(y[0])):            # 2) uno con uno piu' economico
+        for a in sorted(scelte, key=lambda y: -m.prezzo(*y)):              # 2) uno con uno piu' economico
             for b in candidate:
-                if b in scelte or m.prezzo(b[0]) >= m.prezzo(a[0]) - 0.005:
+                if b in scelte or m.prezzo(*b) >= m.prezzo(*a) - 0.005:
                     continue
                 prova = [x for x in scelte if x != a] + [b]
                 if m.fattibile(prova)[0]:
@@ -206,7 +230,7 @@ def migliora(p, oggi=None):
         for j, a in enumerate(scelte):                                     # 3) due con uno
             for a2 in scelte[j + 1:]:
                 for b in candidate:
-                    if b in scelte or m.prezzo(b[0]) >= m.prezzo(a[0]) + m.prezzo(a2[0]) - 0.005:
+                    if b in scelte or m.prezzo(*b) >= m.prezzo(*a) + m.prezzo(*a2) - 0.005:
                         continue
                     prova = [x for x in scelte if x not in (a, a2)] + [b]
                     if m.fattibile(prova)[0]:
@@ -226,7 +250,7 @@ def confronto(c, oggi, p=None, tempo_max=TEMPO_MAX):
     m = Modello(p, oggi)
     per, serv, n = m.per, m.serv, m.n
     pezzi, domanda, capacita, pronto_da, coppie, annuale = m.pezzi, m.domanda, m.capacita, m.pronto_da, m.coppie, m.annuale
-    coperto, prezzo, costo, fattibile, copre_dopo = m.coperto, m.prezzo, m.costo, m.fattibile, m.copre_dopo
+    coperto, prezzo, prezzo_min, costo, fattibile, copre_dopo = m.coperto, m.prezzo, m.prezzo_min, m.costo, m.fattibile, m.copre_dopo
 
     # il piano, come insieme di coppie pagate
     del_piano = m.del_piano
@@ -251,10 +275,10 @@ def confronto(c, oggi, p=None, tempo_max=TEMPO_MAX):
         for sid, d in solo.items():
             if sid in annuale:
                 if not any(s == sid for s, _ in scelte):
-                    lb += prezzo(sid)
+                    lb += prezzo_min(sid)
                 continue
             mesi_presi = sum(2 if i == 0 and copre_dopo else 1 for s, i in scelte if s == sid)
-            lb += max(0, math.ceil(d / cap_max) - mesi_presi) * prezzo(sid)
+            lb += max(0, math.ceil(d / cap_max) - mesi_presi) * prezzo_min(sid)
         return lb
 
     def cerca(k, scelte, spesa):
@@ -266,14 +290,16 @@ def confronto(c, oggi, p=None, tempo_max=TEMPO_MAX):
             interrotto = True; return
         if spesa + limite(scelte) >= migliore_costo - 0.005:
             return
+        if m.gruppo and m.insieme(scelte):        # due livelli dello stesso servizio insieme: mai
+            return
         if fattibile(scelte)[0]:                  # basta cosi': aggiungere costa solo di piu'
             migliore, migliore_costo = list(scelte), round(spesa, 2); return
-        if k == len(coppie) or not fattibile(scelte + coppie[k:])[0]:
+        if k == len(coppie) or not fattibile(scelte + coppie[k:], rilassato=True)[0]:
             return
         sid, i = coppie[k]
         if sid in annuale and any(s == sid for s, _ in scelte):
             cerca(k + 1, scelte, spesa); return   # un annuale si compra una volta
-        cerca(k + 1, scelte + [coppie[k]], spesa + prezzo(sid))
+        cerca(k + 1, scelte + [coppie[k]], spesa + prezzo(sid, i))
         cerca(k + 1, scelte, spesa)
 
     if pezzi:

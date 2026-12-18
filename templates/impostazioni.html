@@ -21,6 +21,28 @@
   {% endif %}
 </section>
 
+<section id="promemoria">
+  <h2 class="sezione-titolo">Promemoria di disdetta e pausa</h2>
+  <p class="nota">Quando il piano chiede di disdire, mettere in pausa o prolungare la pausa, Palinsesto lo ricorda nei giorni scelti qui: sul calendario CalDAV e su ntfy, se configurati. Un servizio può averne di suoi, nel suo modulo in Abbonamenti.{% if predefiniti %} Ora valgono i predefiniti.{% endif %}</p>
+  <form method="post" action="{{ url_for('promemoria_salva') }}" class="riquadro form-promemoria">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {{ mm.tabella_promemoria(promemoria) }}
+    <button class="primario">Salva</button>
+    {% if not predefiniti %}<button class="tenue" name="predefiniti" value="1">Torna ai predefiniti (15 · 7 · 2 · 0)</button>{% endif %}
+  </form>
+</section>
+
+<section id="offerte">
+  <h2 class="sezione-titolo">Offerte vincolate: i mesi oltre il piano</h2>
+  <p class="nota">Il piano vede 6 mesi; un vincolo può durarne di più. Per dire se un'offerta conviene, i mesi in più si contano così:</p>
+  <form method="post" class="riquadro scelta-stima"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="offerte_stima">
+    {% for k, testo in STIME.items() %}
+    <label><input type="radio" name="stima" value="{{ k }}" {% if stima == k %}checked{% endif %}> {{ testo|capitalize }}{% if k == 'prudente' %} (predefinita){% endif %}</label>
+    {% endfor %}
+    <button class="primario">Salva</button>
+  </form>
+</section>
+
 <section id="importa">
   <h2 class="sezione-titolo">Importa</h2>
   <p class="nota">Aggiungi in un colpo un elenco di titoli copiato da JustWatch (Watchlist, Tracking serie TV), con il punto a cui sei arrivato.</p>

@@ -6,6 +6,7 @@
   --attesa: #b7791f; --attesa-sfondo: #fdf3e1; --neutro-sfondo: #eceff3;
   --ombra: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06);
   --raggio: 12px; --nav-basso: 60px;
+  --st-attivo: #1f9d55; --st-attivo-chiaro: #a9dcbf; --st-pausa: #4a63d8; --pausa-sfondo: #e7ecfb;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -15,6 +16,7 @@
     --ok: #3ccf7d; --ok-sfondo: #15301f; --male: #f2665d; --male-sfondo: #3a1c1a;
     --attesa: #e0a444; --attesa-sfondo: #3a2c14; --neutro-sfondo: #232932;
     --ombra: none;
+    --st-attivo: #2a9d62; --st-attivo-chiaro: #1d4a33; --st-pausa: #5a78e0; --pausa-sfondo: #1f2747;
     color-scheme: dark;
   }
 }
@@ -246,6 +248,8 @@ label:has(> input[type=radio]), label:has(> input[type=checkbox]) { cursor: poin
 .form-abbonamento { display: grid; gap: .75rem; padding: .75rem 1rem 1rem; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--bordo); margin-top: .5rem; }
 .form-abbonamento .scelta-stato, .form-abbonamento .largo, .form-abbonamento button { grid-column: 1 / -1; }
 @media (min-width: 720px) { .form-abbonamento { grid-template-columns: repeat(3, 1fr); } .form-abbonamento button { grid-column: auto; justify-self: start; } }
+.casella-vincolo { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.casella-vincolo small { flex-basis: 100%; }
 .scelta-stato { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
 .scelta-stato legend { font-size: .88rem; color: var(--tenue); margin-bottom: .3rem; padding: 0; }
 .scelta-stato label { display: flex; align-items: center; gap: .35rem; color: var(--testo); font-size: .92rem; }
@@ -381,19 +385,6 @@ button.collegamento.tenue-link { color: var(--tenue); font-size: .75rem; text-al
 #modulo-accesso, #modulo-codice { display: contents; }
 
 /* Risparmio: il piano contro il minimo */
-.risparmio-cifre { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
-.risparmio-cifre p { margin: 0; padding: 10px 12px; }
-.risparmio-cifre small { display: block; color: var(--tenue); }
-.risparmio-cifre b { font-size: 1.15rem; }
-.risparmio-confronto { display: grid; gap: 12px; }
-@media (min-width: 760px) { .risparmio-confronto { grid-template-columns: 1fr 1fr; } }
-.risparmio-confronto section { padding: 12px 14px; }
-.risparmio-confronto h3 { margin: 0 0 8px; font-size: 1rem; }
-.risparmio-mesi { list-style: none; margin: 0; padding: 0; }
-.risparmio-mesi li { padding: 6px 0; border-top: 1px solid var(--bordo); }
-.risparmio-mesi li:first-child { border-top: 0; }
-.risparmio-periodo { display: inline-block; min-width: 9.5em; color: var(--tenue); }
-.risparmio-titoli { display: block; color: var(--tenue); }
 
 /* Si vede che lavora: barra in alto e rotellina sul tasto, subito dopo il clic */
 html.carica::before {
@@ -421,3 +412,136 @@ button.lavora::after, .primario.lavora::after, .rotellina::before {
 .piano-rimanda { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .piano-rimanda input[type=date] { max-width: 10.5em; }
 .nascosto-vista { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Spesa (16/11/2026): tabella servizi x mesi, riepilogo, dettaglio a giorni */
+.riepilogo-spesa { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 0 0 .75rem; }
+@media (min-width: 760px) { .riepilogo-spesa { grid-template-columns: repeat(4, 1fr); } }
+.riepilogo-spesa p { margin: 0; padding: 10px 12px; }
+.riepilogo-spesa b { display: block; font-size: 1.15rem; }
+.riepilogo-spesa p.male b { color: var(--male); }
+.da-confermare { padding: .8rem 1rem; margin: 0 0 1rem; border-left: 4px solid var(--male); }
+.da-confermare h2 { font-size: 1.05rem; margin-bottom: .4rem; }
+.conferma { padding: .4rem 0; border-top: 1px solid var(--bordo); }
+.conferma:first-of-type { border-top: 0; }
+.conferma p { margin: 0 0 .4rem; }
+.cambio-spesa { padding: .8rem 1rem; margin: 0 0 1rem; border-left: 4px solid var(--attesa); }
+.cambio-spesa h2 { font-size: 1rem; margin-bottom: .3rem; }
+.cambio-spesa p { margin: .3rem 0; }
+small.in-riga { display: inline; }
+.filtri-spesa { padding: .6rem 1rem; margin: 0 0 1rem; }
+.filtri-spesa summary { cursor: pointer; }
+.form-filtri { display: grid; gap: .6rem; grid-template-columns: 1fr 1fr; margin-top: .6rem; }
+.form-filtri fieldset, .form-filtri button, .form-filtri .collegamento { grid-column: 1 / -1; }
+.form-filtri fieldset { border: 1px solid var(--bordo); border-radius: 8px; display: flex; flex-wrap: wrap; gap: .2rem 1rem; }
+.form-filtri fieldset small { flex-basis: 100%; }
+.form-filtri label { display: flex; flex-direction: column; gap: .2rem; }
+.form-filtri fieldset label { flex-direction: row; align-items: center; gap: .35rem; }
+.form-filtri button { justify-self: start; }
+.tabella-spesa-scorri { overflow-x: auto; margin: 0 -4px; padding: 0 4px; -webkit-overflow-scrolling: touch; }
+.tabella-spesa { border-collapse: separate; border-spacing: 3px; font-size: .85rem; min-width: 100%; }
+.tabella-spesa th, .tabella-spesa td { padding: .35rem .45rem; text-align: right; vertical-align: top; white-space: nowrap; border-radius: 6px; }
+.tabella-spesa thead th { font-weight: 600; text-align: center; }
+.tabella-spesa thead th.corrente a { text-decoration: underline; text-underline-offset: 3px; }
+.tabella-spesa thead th.scelto { background: var(--superficie-2); }
+.tabella-spesa tbody th, .tabella-spesa tfoot th { text-align: left; position: sticky; left: 0; background: var(--sfondo); z-index: 1; font-weight: 600; }
+.tabella-spesa tbody th small { font-weight: 400; }
+.tabella-spesa td small { font-size: .72rem; }
+.tabella-spesa td b { display: block; }
+.tabella-spesa .previsto, .legenda .previsto { color: var(--tenue); display: block; }
+.tabella-spesa td.corrente { outline: 1px dashed var(--bordo); }
+.tabella-spesa td.totale { background: var(--superficie); }
+.tabella-spesa tfoot td { background: var(--superficie); font-variant-numeric: tabular-nums; }
+.tabella-spesa tfoot tr.cumulato td, .tabella-spesa tfoot tr.cumulato th { color: var(--tenue); font-weight: 400; }
+.tabella-spesa .evitabile { color: var(--male); font-size: .7rem; font-weight: 600; }
+.stato-cella { color: var(--tenue); }
+.st-attivo { background: var(--ok-sfondo); }
+.st-pausa { background: var(--pausa-sfondo); }
+.st-disdetto { background: repeating-linear-gradient(135deg, var(--ok-sfondo) 0 6px, var(--superficie) 6px 12px); }
+.st-no { background: var(--superficie); }
+.st-ignoto { background: repeating-linear-gradient(135deg, var(--neutro-sfondo) 0 3px, transparent 3px 8px); }
+td.oltre { opacity: .7; font-style: italic; }
+.campione { display: inline-block; width: 1em; height: 1em; border-radius: 3px; vertical-align: -2px; border: 1px solid var(--bordo); }
+.giorni-spesa { padding: .8rem 1rem; margin: 1rem 0; }
+.giorni-spesa h2 { font-size: 1.05rem; margin-bottom: .5rem; }
+.giorni-elenco { list-style: none; padding: 0; margin: .8rem 0 0; }
+.giorni-elenco > li { padding: .35rem 0; border-top: 1px solid var(--bordo); }
+.giorni-elenco ul { list-style: none; padding: 0 0 0 .5rem; margin: .2rem 0 0; }
+.tabella-promemoria { border-collapse: collapse; margin: .3rem 0; }
+.tabella-promemoria th, .tabella-promemoria td { padding: .25rem .6rem; text-align: center; }
+.tabella-promemoria input[type=number] { width: 5em; }
+.form-promemoria { padding: .8rem 1rem; display: flex; flex-direction: column; align-items: flex-start; gap: .5rem; }
+.promemoria-servizio { padding: 0 1rem .8rem; }
+.promemoria-servizio summary { cursor: pointer; color: var(--tenue); font-size: .9rem; }
+.correggi { margin: .4rem 1rem; }
+.tabella-spesa td small { white-space: normal; line-height: 1.25; }
+.tabella-spesa td { min-width: 4.9em; }
+.tabella-spesa tbody th, .tabella-spesa tfoot th { white-space: normal; min-width: 6.2em; max-width: 8.5em; line-height: 1.25; }
+.legenda .previsto { display: inline; }
+.linguette { display: flex; gap: 4px; margin: 0 0 1rem; padding: 4px; background: var(--superficie-2); border-radius: 10px; }
+.linguette a { flex: 1; text-align: center; padding: .55rem .5rem; border-radius: 8px; color: var(--tenue); font-weight: 500; min-height: 40px; }
+.linguette a:hover { text-decoration: none; color: var(--testo); }
+.linguette a[aria-current] { background: var(--superficie); color: var(--testo); font-weight: 600; box-shadow: var(--ombra); }
+
+/* Spesa, Calendario: una barra per servizio (SVG: la CSP non ammette stili nell'HTML) */
+.selettori { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 .8rem; }
+.selettori .linguette { margin: 0; flex: 1 1 15rem; }
+.linguette.piccole a { min-height: 34px; padding: .35rem .5rem; font-size: .88rem; }
+.riepilogo-spesa p.bene b { color: var(--ok); }
+.linea { padding: .6rem .7rem .4rem; margin: 0 0 .5rem; overflow: hidden; }
+.linea .defs { position: absolute; }
+.linea-zoom { margin: 0 0 .4rem; display: flex; gap: .8rem; align-items: baseline; }
+.linea-riga { display: grid; grid-template-columns: 6.2rem 1fr; align-items: center; column-gap: .4rem; }
+.linea-nome { font-size: .85rem; line-height: 1.2; overflow: hidden; }
+.linea-nome b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.linea-nome small { font-size: .7rem; }
+.linea-riga + .linea-riga { border-top: 1px solid var(--bordo); }
+.linea-testa { border-bottom: 1px solid var(--bordo); }
+.linea svg { display: block; overflow: visible; }
+.linea-asse text { font-size: 11px; fill: var(--tenue); }
+.linea-asse a text { fill: var(--accento); font-weight: 600; }
+.linea-asse .tacca { stroke: var(--bordo); stroke-width: 1; }
+.linea-asse .oggi-testo { fill: var(--accento); font-size: 9px; font-weight: 600; }
+.linea-totali text { fill: var(--testo); font-size: 11px; font-variant-numeric: tabular-nums; }
+.linea-totali text.tenue { fill: var(--tenue); font-size: 10px; }
+.linea-nota { margin: .2rem 0 0; font-size: .75rem; }
+.binario { stroke: var(--bordo); stroke-width: 2; }
+.oggi { stroke: var(--accento); stroke-width: 2; }
+rect.tr { stroke: var(--superficie); stroke-width: 1; }
+rect.st-attivo { fill: var(--st-attivo); }
+rect.st-pausa { fill: var(--st-pausa); }
+rect.st-disdetto { fill: url(#righe-disdetto); }
+rect.st-ignoto, rect.st-oltre { fill: url(#righe-ignoto); }
+rect.st-no { fill: transparent; }
+rect.tr.futuro { opacity: .45; }
+.righe-fondo { fill: var(--st-attivo-chiaro); } .righe-tratto { fill: var(--st-attivo); } .righe-ignoto { fill: var(--tenue); }
+circle.pt { stroke: var(--superficie); stroke-width: 2; }
+circle.p-speso { fill: var(--testo); }
+circle.p-evitabile { fill: var(--male); }
+circle.p-previsto { fill: var(--superficie); stroke: var(--testo); stroke-width: 2; }
+.pt-segno { fill: #fff; font-size: 11px; font-weight: 700; pointer-events: none; }
+.campione { width: 1.4em; height: .9em; vertical-align: -1px; border: 0; }
+.binario-campione { display: inline-block; width: 1.4em; height: 2px; background: var(--bordo); vertical-align: 3px; }
+.pt-campione { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%;
+  margin-right: 4px; vertical-align: -2px; font-size: 10px; font-weight: 700; color: #fff; }
+.pt-campione.p-speso { background: var(--testo); width: 10px; height: 10px; }
+.pt-campione.p-evitabile { background: var(--male); }
+.pt-campione.p-previsto { border: 2px solid var(--testo); width: 10px; height: 10px; }
+.pt-campione.p-scadenza { background: var(--attesa); border-radius: 2px; transform: rotate(45deg); width: 9px; height: 9px; }
+.pt-campione.p-stato { background: var(--st-attivo); width: 10px; height: 4px; border-radius: 2px; }
+.giorni-elenco > li.oggi > b { color: var(--accento); }
+.tabella-spesa .evitabile { display: block; }
+.st-oltre { background: repeating-linear-gradient(135deg, var(--neutro-sfondo) 0 3px, transparent 3px 8px); }
+
+/* «Rimanda» accanto ai titoli del Piano e nella scheda: chiuso, si apre con un tocco */
+.rimanda-riga, .rimanda-scheda, .italia-scheda, .italia-segno { margin: 2px 0 6px; }
+.rimanda-riga summary, .rimanda-scheda summary, .italia-scheda summary { cursor: pointer; color: var(--tenue); font-size: .85em; }
+.rimanda-riga .piano-rimanda, .rimanda-scheda .piano-rimanda, .italia-scheda .piano-rimanda { margin-top: 6px; }
+/* legenda della Tabella: le caselle in piccolo, con gli stessi sfondi */
+.campione-casella { display: inline-block; width: 1.4em; height: .9em; border-radius: 2px; vertical-align: -1px; border: 1px solid var(--bordo); }
+.legenda .evitabile { display: inline; color: var(--male); font-weight: 600; }
+
+.offerte-valutate { list-style: none; padding: 0; margin: 0; display: grid; gap: .6rem; }
+.offerte-valutate li p { margin: .25rem 0; }
+.offerte-servizio { margin: .5rem 1rem; }
+.offerta-riga { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: center; padding: .3rem 0; }
+.scelta-stima { display: grid; gap: .5rem; }

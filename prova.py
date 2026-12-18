@@ -199,6 +199,28 @@ atteso("...e l'episodio 2 torna da vedere", [str(logica.da_vedere(c, d35)["tv:1"
 c.execute("UPDATE miei SET stagioni_viste='1,2', viste_fino=NULL WHERE titolo_id='tv:1'")
 c.execute("DELETE FROM visti_ep WHERE titolo_id='tv:1'"); c.commit()
 
+# stagione 3 uscita (date americane) ma «non ancora in Italia»: fuori finche' non arriva
+dvi = lambda d: logica.da_vedere(c, d).get("tv:1") or {}
+atteso("prima del segno: stagione 3 pronta", [str(dvi(d35).get("pronte"))], "[3]")
+c.execute("INSERT INTO stagioni_italia VALUES ('tv:1', 3, NULL)"); c.commit()
+x = dvi(d35)
+atteso("segnata senza data: non pronta, fuori dall'Italia", [f"{x.get('pronte')} {x.get('fuori_italia')}"], "[] [3]")
+pezzi, esclusi = logica.lavori(c, d35)
+atteso("...nel piano tra gli esclusi, col perché",
+       [str([v["perche"] for v in esclusi if v["t"]["id"] == "tv:1"]), str([v for v in pezzi if v["t"]["id"] == "tv:1"])],
+       "['non ancora in Italia, arrivo non annunciato']", "[]")
+arrivo = d35 + dt.timedelta(45)     # dopo la fine stimata della 3 (4/12): vince l'arrivo
+c.execute("UPDATE stagioni_italia SET dal=? WHERE titolo_id='tv:1' AND numero=3", (arrivo.isoformat(),)); c.commit()
+atteso("con la data: in arrivo quel giorno", [str(dvi(d35).get("in_arrivo"))], f"[(3, {arrivo!r})]")
+pezzi, _ = logica.lavori(c, d35)
+atteso("...nel piano pronta dal giorno d'arrivo, non dalla fine americana",
+       [str([v["pronto"] for v in pezzi if v["t"]["id"] == "tv:1"])], f"[{arrivo!r}]")
+atteso("arrivata la data: torna pronta da sola", [str(dvi(arrivo).get("pronte"))], "[3]")
+atteso("non_in_italia: il segno con data passata non conta",
+       [str(db.non_in_italia(c, "tv:1", arrivo.isoformat())), str(db.non_in_italia(c, "tv:1", d35.isoformat()))],
+       "{}", f"{{3: '{arrivo.isoformat()}'}}")
+c.execute("DELETE FROM stagioni_italia"); c.commit()
+
 # fine serie
 api.schede[("tv", 1)]["status"] = "Ended"
 atteso("serie conclusa", notte(c, api, d10 + dt.timedelta(26)), "serie conclusa")
@@ -398,7 +420,8 @@ atteso("risparmio: il piano torna coi suoi conti, il minimo non costa di piu'",
        [str(rp["piano_coerente"]), str(rp["minimo"] is not None and rp["minimo"] <= rp["piano"] + 0.001), str(rp["esatto"])], "True", "True", "True")
 def finto_piano(voci_per, prezzi, disponibili=25, pagato=None):
     per = [(D + dt.timedelta(30 * i), D + dt.timedelta(30 * i + 29)) for i in range(len(voci_per))]
-    serv = {sid: dict(id=sid, nome=n, prezzo=pz, ciclo="mese") for sid, (n, pz) in prezzi.items()}
+    serv = {sid: dict(id=sid, nome=n, prezzo=pz, ciclo="mese", stato="mai", prezzo_offerta=None, offerta_fino=None, offerta_vincolo=0,
+                      livello_di=None, solo_tipo=None, nel_piano=1) for sid, (n, pz) in prezzi.items()}
     periodi = [dict(i=i, inizio=per[i][0], fine=per[i][1], disponibili=disponibili, ore=sum(y["ore"] for _, ys in v for y in ys),
                     voci=[dict(s=serv[sid], azione="attiva", titoli=ys, costo=serv[sid]["prezzo"]) for sid, ys in v])
                for i, v in enumerate(voci_per)]
@@ -647,6 +670,382 @@ p2.execute("INSERT INTO titoli (id, tipo, tmdb_id, titolo, dettagli) VALUES ('mo
 p2.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES ('movie:901', ?)", (iso(0),))
 p2.execute("INSERT INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES ('movie:901', 3, 'flatrate', ?)", (iso(-40),)); p2.commit()
 atteso("...un titolo in piu' sull'annuale gia' pagato: nessun avviso", [str(cambiamenti.stato(p2, D, pa()))], "None")
+
+# Spesa (16/11): storico degli addebiti, evitabili, previsioni, promemoria
+import spesa, calendario, json as _json
+f3 = pathlib.Path(os.environ["PALINSESTO_DATI"]) / "spesa.db"
+pc.commit(); pc.execute("VACUUM INTO ?", (str(f3),)); p3 = db.apri(f3)
+db.meta(p3, "piano_ancora", D.isoformat()); db.meta(p3, "ore_mese", "25"); db.meta(p3, "storico_dal", D.isoformat())
+for tab in ("eventi", "addebiti", "stati_servizi", "azioni_attese", "cause"):
+    p3.execute(f"DELETE FROM {tab}")
+p3.execute("DELETE FROM servizi WHERE id > 4")
+p3.execute("UPDATE servizi SET pausa_fino=NULL, pausa_dal=NULL, pausa_proroghe=NULL, pausa_durate=NULL, fine=NULL, seguito=1, promemoria=NULL")
+for sid, stato, prezzo, ciclo, rinnovo in [(1, "attivo", 9.99, "mese", iso(20)), (2, "mai", 5.99, "mese", None),
+                                           (3, "attivo", 50, "anno", iso(300)), (4, "mai", None, "mese", None)]:
+    p3.execute("UPDATE servizi SET stato=?, prezzo=?, ciclo=?, rinnovo=? WHERE id=?", (stato, prezzo, ciclo, rinnovo, sid))
+p3.commit()
+P3 = logica.piano_attuale(p3, D)
+att = {r["servizio_id"]: dict(r) for r in p3.execute("SELECT * FROM azioni_attese")}
+atteso("spesa: il piano ricorda le azioni che evitano un addebito", [f"{att.get(1, {}).get('tipo')} {att.get(1, {}).get('entro')} {att.get(1, {}).get('calcolata')}"], f"disdici {iso(20)} {D}")
+atteso("...la somma degli addebiti del piano e' la spesa del piano",
+       [str(round(sum(x["importo"] for x in spesa.addebiti_piano(P3, D)), 2) == P3["spesa"])], "True")
+logica.piano_attuale(p3, D + dt.timedelta(5))
+atteso("...la stessa azione il giorno dopo non cambia «calcolata»",
+       [p3.execute("SELECT calcolata FROM azioni_attese WHERE servizio_id=1").fetchone()[0]], str(D))
+ev = logica.scadenze(p3, D + dt.timedelta(18)); p3.commit()
+atteso("...il piano chiede di disdire: niente avviso generico del rinnovo (ci pensano i promemoria)",
+       [x for x in ev if x.startswith("Mensile")])
+atteso("...nessun addebito prima del rinnovo", [str(p3.execute("SELECT COUNT(*) FROM addebiti").fetchone()[0])], "0")
+ev = logica.scadenze(p3, D + dt.timedelta(20)); p3.commit()
+a = p3.execute("SELECT * FROM addebiti WHERE servizio_id=1").fetchone()
+atteso("...il giorno del rinnovo: addebito registrato, evitabile, con l'evento «L'hai fatto?»",
+       [f"{a and a['giorno']} {a and a['importo']} {a and a['origine']} {bool(a and a['evitabile'])}"] + ev,
+       f"{iso(20)} 9.99 rinnovo True", "Mensile si è rinnovato il 21/10/2026 (9,99 €), ma il piano diceva: «Disdici prima del 21 ott")
+atteso("...e lo chiede una volta sola", logica.scadenze(p3, D + dt.timedelta(20)))
+atteso("...da confermare", [str(len(spesa.da_confermare(p3)))], "1")
+r3 = spesa.registra_addebito(p3, p3.execute("SELECT * FROM servizi WHERE id=2").fetchone(), D - dt.timedelta(1), "attivazione", D + dt.timedelta(20))
+atteso("...prima dell'inizio dello storico non si registra niente",
+       [f"{r3} {p3.execute('SELECT COUNT(*) FROM addebiti WHERE servizio_id=2').fetchone()[0]}"], "None 0")
+st = [tuple(x) for x in p3.execute("SELECT servizio_id, stato FROM stati_servizi WHERE servizio_id IN (1, 2) ORDER BY servizio_id")]
+atteso("...lo stato di ogni servizio e' registrato", [str(st)], "[(1, 'attivo'), (2, 'no')]")
+# pausa finita senza disdire: «ripartenza», evitabile se il piano diceva di disdire prima
+p3.execute("UPDATE servizi SET stato='attivo', prezzo=5.99, rinnovo=?, pausa_fino=?, pausa_dal=NULL WHERE id=2", (iso(40), iso(40)))
+p3.execute("INSERT OR REPLACE INTO azioni_attese VALUES (2, 'disdici', ?, 'La pausa finisce: disdici prima', ?)", (iso(40), iso(25)))
+logica.scadenze(p3, D + dt.timedelta(30)); p3.commit()
+atteso("...in pausa: stato «pausa»", [p3.execute("SELECT stato FROM stati_servizi WHERE servizio_id=2 ORDER BY dal DESC LIMIT 1").fetchone()[0]], "pausa")
+logica.scadenze(p3, D + dt.timedelta(41)); p3.commit()
+a = p3.execute("SELECT * FROM addebiti WHERE servizio_id=2").fetchone()
+atteso("...pausa finita: addebito «ripartenza», evitabile", [f"{a and a['giorno']} {a and a['origine']} {bool(a and a['evitabile'])}"], f"{iso(40)} ripartenza True")
+# calcola: speso, evitabile, piano e senza piano
+O3 = D + dt.timedelta(41)
+P3 = logica.piano_attuale(p3, O3)
+R3 = spesa.calcola(p3, O3, D, logica.piu_mesi(D, 6) - dt.timedelta(1), P3, {})
+atteso("...calcola: speso = gli addebiti registrati, tutti evitabili",
+       [f"{R3['tot_speso']} {R3['tot_evitabile']} {R3['n_da_confermare']}"], "15.98 15.98 2")
+atteso("...i mesi prima del rinnovo: speso zero, non «non registrato»", [str(R3["mesi"][0]["non_registrato"])], "False")
+atteso("...«se non cambi niente» >= «col piano»", [str(R3["tot_senza"] >= R3["tot_piano"] - 0.001)], "True")
+ann = p3.execute("SELECT id FROM addebiti WHERE servizio_id=2").fetchone()[0]
+p3.execute("UPDATE addebiti SET esito='annullato' WHERE id=?", (ann,)); p3.commit()
+R3b = spesa.calcola(p3, O3, D, logica.piu_mesi(D, 6) - dt.timedelta(1), P3, {})
+atteso("...«No, non c'è stato»: fuori dai conti e dalle conferme", [f"{R3b['tot_speso']} {len(spesa.da_confermare(p3))}"], "9.99 1")
+R3c = spesa.calcola(p3, O3, D, logica.piu_mesi(D, 6) - dt.timedelta(1), P3, dict(servizi={3}))
+atteso("...filtro per servizio", [str([x["s"]["id"] for x in R3c["righe"]])], "[3]")
+R3d = spesa.calcola(p3, O3, D, logica.piu_mesi(D, 6) - dt.timedelta(1), P3, dict(stati={"no"}, solo_spesa=True))
+atteso("...filtro per stato + solo con spesa", [str(all(x["stato_oggi"] == "no" and (x["speso"] or x["piano"] or x["senza"]) for x in R3d["righe"]))], "True")
+R3e = spesa.calcola(p3, O3, D - dt.timedelta(70), D + dt.timedelta(400), P3, dict(vista="previsto"))
+atteso("...solo previsto: niente mesi passati; oltre il piano «col piano» si ferma",
+       [str(all(spesa.fine_mese(m["mese"]) >= O3 for m in R3e["mesi"])), str(R3e["mesi"][-1]["piano"]), str(R3e["piano_completo"])], "True", "None", "False")
+R3f = spesa.calcola(p3, O3, D - dt.timedelta(70), D, P3, {})
+atteso("...prima dello storico: «non registrato»", [str(R3f["mesi"][0]["non_registrato"])], "True")
+cel = R3["righe"][[x["s"]["id"] for x in R3["righe"]].index(1)]["celle"][iso(20)[:7]]
+atteso("...la casella del mese dell'addebito: speso ed evitabile", [f"{cel['speso']} {cel['evitabile']} {cel['stato']}"], "9.99 9.99 attivo")
+gm_ = spesa.giorni_del_mese(p3, O3, D.replace(day=1), R3, P3)
+voci = [v["testo"] for g, vv in gm_ for v in vv if g.day == 21]
+atteso("...dettaglio a giorni: l'addebito evitabile del 21", voci, "Mensile: pagato 9,99 € — evitabile", esatti=False)
+# Calendario: barre continue, pallini, i due scenari
+fine3 = logica.piu_mesi(D, 6) - dt.timedelta(1)
+L1, L2 = spesa.linea(R3, "piano", D, fine3), spesa.linea(R3, "senza", D, fine3)
+riga1 = next(x for x in L1["righe"] if x["s"]["id"] == 1)
+atteso("calendario: i tratti coprono tutto il periodo, senza buchi ne' sovrapposizioni",
+       [str(round(sum(x["larghezza"] for x in riga1["tratti"]), 1)), str(all(a["a"] + dt.timedelta(1) == b["da"] for a, b in zip(riga1["tratti"], riga1["tratti"][1:])))], "100.0", "True")
+atteso("...il pallino dell'addebito evitabile", [str([(x["giorno"], x["tipo"]) for x in riga1["punti"] if x["tipo"] != "previsto"])], f"[({D + dt.timedelta(20)!r}, 'evitabile')]")
+atteso("...passato pieno, futuro chiaro: il primo tratto dopo oggi e' «futuro»",
+       [str(next(x["futuro"] for x in riga1["tratti"] if x["da"] > O3))], "True")
+riga1s = next(x for x in L2["righe"] if x["s"]["id"] == 1)
+atteso("...se non cambi niente: il mensile resta attivo fino alla fine", [riga1s["tratti"][-1]["stato"]], "attivo")
+atteso("...e i previsti sono i suoi rinnovi mensili", [str(sum(1 for x in riga1s["punti"] if x["tipo"] == "previsto") >= 4)], "True")
+atteso("...tacche dei mesi, con oggi segnato", [str(len(L1["tacche"])), str(L1["oggi"] is not None)], "6", "True")
+Lz = spesa.linea(R3, "piano", logica.piu_mesi(D, 1), logica.piu_mesi(D, 2) - dt.timedelta(1))
+atteso("...un mese allargato: tacche sui giorni", [str([x["testo"] for x in Lz["tacche"]])], "['1', '8', '15', '22', '29']")
+atteso("...col piano, oltre la sua fine: «oltre»", [R3["stato_giorno"](1, P3["per"][-1][1] + dt.timedelta(5), "piano")], "oltre")
+# promemoria: calendario con piu' allarmi, ntfy alle soglie, eccezioni per servizio
+Pn = logica.piano_attuale(p3, D)
+evs = [e for e in logica.promemoria(p3, D, Pn) if e.get("avviso") == 2]
+e0 = evs[0]
+spesa.con_avvisi(p3, [e0])
+atteso("promemoria: allarmi predefiniti sul calendario 15, 7, 2, 0", [str(e0["avvisi"])], "[15, 7, 2, 0]")
+trig = [r for r in calendario.ics(e0).split("\r\n") if r.startswith("TRIGGER")]
+atteso("...nel file ics", [str(trig)], "['TRIGGER:-P14DT15H', 'TRIGGER:-P6DT15H', 'TRIGGER:-P1DT15H', 'TRIGGER:PT9H']")
+atteso("...un evento informativo resta con il suo allarme", [str([r for r in calendario.ics(dict(uid='attiva-2-0', giorno=D, avviso=0, titolo='x', testo='y')).split(chr(13) + chr(10)) if r.startswith('TRIGGER')])], "['TRIGGER:PT9H']")
+G = e0["giorno"]
+fa = lambda gg: spesa.promemoria_ntfy(p3, G - dt.timedelta(gg), [dict(e0)])
+atteso("...ntfy a 10 giorni: niente (15 solo calendario)", fa(10))
+atteso("...a 5 giorni: quello dei 7", fa(5), "fra 5 giorni")
+atteso("...lo stesso giorno non si ripete", fa(5))
+atteso("...a 1 giorno: quello dei 2", fa(1), "domani è l'ultimo giorno")
+atteso("...il giorno stesso", fa(0), "oggi è l'ultimo giorno")
+sid0 = spesa.sid_evento(e0)
+p3.execute("UPDATE servizi SET promemoria=? WHERE id=?", (_json.dumps([[3, True, False]]), sid0)); p3.commit()
+e1 = spesa.con_avvisi(p3, [dict(e0)])[0]
+atteso("...eccezione per servizio: solo i suoi (3 giorni, solo calendario)", [str(e1["avvisi"]), str(spesa.promemoria_ntfy(p3, G - dt.timedelta(1), [dict(e0, uid=e0["uid"] + "x")]))], "[3]", "[]")
+db.meta(p3, "promemoria", _json.dumps([])); p3.execute("UPDATE servizi SET promemoria=NULL"); p3.commit()
+atteso("...generali tutti tolti: nessun allarme", [str(spesa.con_avvisi(p3, [dict(e0)])[0]["avvisi"])], "[]")
+atteso("...JSON rovinato: valgono i predefiniti", [str(spesa.leggi_promemoria("{rotto"))], "None")
+# disdetto con mesi ancora da pagare (preavviso): disdetto dal 9/1, paga il 9/12 e basta
+O4, R4 = dt.date(2026, 11, 18), dt.date(2026, 12, 9)
+p3.execute("DELETE FROM addebiti WHERE servizio_id=3"); p3.execute("DELETE FROM azioni_attese WHERE servizio_id=3")
+p3.execute("UPDATE servizi SET stato='disdetto', ciclo='mese', prezzo=2.99, rinnovo=?, fine=?, pausa_fino=NULL, pausa_dal=NULL WHERE id=3",
+           (R4.isoformat(), "2027-01-09")); p3.commit()
+s4 = lambda: p3.execute("SELECT * FROM servizi WHERE id=3").fetchone()
+fino = dt.date(2027, 6, 1)
+atteso("disdetto con la fine dopo il rinnovo: paga i rinnovi prima della fine (fine al 9/1 o all'8/1)",
+       [str(spesa.rinnovi_residui(s4(), O4, fino)), str(spesa.rinnovi_residui(dict(s4(), fine="2027-01-08"), O4, fino))],
+       str([R4]), str([R4]))
+atteso("...con la fine al giorno prima del rinnovo (il caso normale) niente",
+       [str(spesa.rinnovi_residui(dict(s4(), fine="2026-12-08"), O4, fino))], "[]")
+atteso("...«se non cambi niente» lo conta",
+       [str([(x["giorno"], x["importo"]) for x in spesa.addebiti_senza({3: s4()}, O4, fino)])], str([(R4, 2.99)]))
+P4 = logica.piano_attuale(p3, O4)
+atteso("...anche «col piano», e resta «disdetto» (non «attivo») nei giorni pagati",
+       [str([(x["giorno"], x["importo"]) for x in spesa.addebiti_piano(P4, O4) if x["sid"] == 3]),
+        spesa.stati_piano(P4, O4, spesa.addebiti_piano(P4, O4))[3](dt.date(2026, 12, 15))],
+       str([(R4, 2.99)]), "disdetto")
+ev = logica.scadenze(p3, R4); p3.commit()
+a = p3.execute("SELECT * FROM addebiti WHERE servizio_id=3").fetchall()
+atteso("...il 9/12 si registra «residuo», non evitabile, senza «L'hai fatto?»",
+       [str([(x["giorno"], x["importo"], x["origine"], x["evitabile"]) for x in a])] + [x for x in ev if x.startswith(s4()["nome"])],
+       str([(R4.isoformat(), 2.99, "residuo", None)]))
+logica.scadenze(p3, dt.date(2027, 1, 10)); p3.commit()
+atteso("...e il 9/1 niente", [str(p3.execute("SELECT COUNT(*) FROM addebiti WHERE servizio_id=3").fetchone()[0])], "1")
+# addebiti del piano dopo un periodo senza il servizio: si riattiva all'inizio del periodo,
+# non continua il vecchio rinnovo (che cadrebbe nel periodo vuoto)
+def piano_a_mano(s, dentro):
+    per = [(O4 + dt.timedelta(30 * i), O4 + dt.timedelta(30 * i + 29)) for i in range(6)]
+    return dict(servizi={3: s}, per=per, periodi=[dict(inizio=a, fine=b, voci=[dict(s=s, costo=2.99, stimato=False)] if i in dentro else [])
+                                                   for i, (a, b) in enumerate(per)])
+_s = lambda r: dict(s4(), stato="attivo", rinnovo=r.isoformat(), fine=None, pausa_fino=None, pausa_dal=None, offerta_fino=None, offerta_vincolo=0)
+_g = lambda p: [str([x["giorno"] for x in spesa.addebiti_piano(p, O4) if x["sid"] == 3])]
+atteso("piano: c'è, poi un periodo no, poi di nuovo: il secondo addebito all'inizio del terzo periodo",
+       _g(piano_a_mano(_s(O4 + dt.timedelta(5)), {0, 2})), str([O4 + dt.timedelta(5), O4 + dt.timedelta(60)]))
+atteso("...attivo ma non nel primo periodo: riattivato all'inizio del secondo, non al rinnovo",
+       _g(piano_a_mano(_s(O4 + dt.timedelta(3)), {1})), str([O4 + dt.timedelta(30)]))
+atteso("...periodi di fila: continua il rinnovo",
+       _g(piano_a_mano(_s(O4 + dt.timedelta(5)), {0, 1})), str([O4 + dt.timedelta(5), logica.piu_mesi(O4 + dt.timedelta(5), 1)]))
+R4 = spesa.calcola(p3, O4, dt.date(2026, 12, 1), dt.date(2027, 2, 28), P4, dict(servizi={3}))
+c4 = R4["righe"][0]["celle"] if R4["righe"] else {}
+atteso("...in Tabella gennaio dice per quali giorni: «finisce il 9» (dicembre intero: niente)",
+       [str(c4.get("2027-01", {}).get(k)) for k in ("stato", "parte", "stato_senza", "parte_senza")] + [str(c4.get("2026-12", {}).get("parte"))],
+       "disdetto", "finisce il 9", "disdetto", "finisce il 9", "None")
+atteso("...parte_del_mese: dal 15, 10–20, mese intero None",
+       [spesa.parte_del_mese("attivo", {"no": 14, "attivo": 17}, {"no": (dt.date(2027, 3, 1), dt.date(2027, 3, 14)), "attivo": (dt.date(2027, 3, 15), dt.date(2027, 3, 31))}, dt.date(2027, 3, 1), dt.date(2027, 3, 31)),
+        spesa.parte_del_mese("pausa", {"attivo": 20, "pausa": 11}, {"attivo": (dt.date(2027, 3, 1), dt.date(2027, 3, 31)), "pausa": (dt.date(2027, 3, 10), dt.date(2027, 3, 20))}, dt.date(2027, 3, 1), dt.date(2027, 3, 31)),
+        str(spesa.parte_del_mese("attivo", {"attivo": 31}, {"attivo": (dt.date(2027, 3, 1), dt.date(2027, 3, 31))}, dt.date(2027, 3, 1), dt.date(2027, 3, 31)))],
+       "dal 15", "10–20", "None")
+_n = lambda g: dt.date(2026, 11, g)
+atteso("...i giorni prima dello storico e oltre il piano non contano: novembre dal 16 = «disdetto» e basta",
+       [str(spesa.parte_del_mese("disdetto", {None: 15, "disdetto": 15}, {None: (_n(1), _n(15)), "disdetto": (_n(16), _n(30))}, _n(1), _n(30))),
+        str(spesa.parte_del_mese("attivo", {"attivo": 20, "oltre": 10}, {"attivo": (_n(1), _n(20)), "oltre": (_n(21), _n(30))}, _n(1), _n(30))),
+        str(spesa.parte_del_mese("disdetto", {None: 15, "disdetto": 2, "no": 13}, {None: (_n(1), _n(15)), "disdetto": (_n(16), _n(17)), "no": (_n(18), _n(30))}, _n(1), _n(30)))],
+       "None", "None", "finisce il 17")
+
+# --- pass di NOW e offerte ---------------------------------------------------
+fpass = pathlib.Path(os.environ["PALINSESTO_DATI"]) / "pass.db"
+k = db.apri(fpass)
+atteso("pass: database nuovo, la migrazione si segna fatta anche senza servizi", [str(db.meta(k, "now_pass"))], "1")
+k.execute("DELETE FROM meta WHERE chiave='now_pass'")
+db.meta(k, "storico_dal", (D - dt.timedelta(30)).isoformat())
+k.execute("INSERT INTO servizi (id, nome, ordine, stato, prezzo, ciclo, rinnovo) VALUES (40, 'NOW', 4, 'attivo', 7.49, 'mese', ?)",
+          ((D + dt.timedelta(10)).isoformat(),))
+k.execute("INSERT INTO provider (id, nome, servizio_id) VALUES (39, 'Now TV', 40)")
+k.execute("INSERT INTO addebiti (servizio_id, giorno, importo, origine, registrato) VALUES (40, ?, 7.49, 'rinnovo', ?)",
+          ((D - dt.timedelta(20)).isoformat(), D.isoformat()))
+k.commit()
+_meta = db.meta
+def _rotta(c, chiave, valore=None):
+    if chiave == "avviso_pass" and valore is not None:
+        raise RuntimeError("interrotta")
+    return _meta(c, chiave, valore)
+db.meta = _rotta
+try:
+    db.migra_pass_now(k); interrotta = "no"
+except RuntimeError:
+    interrotta = "si"
+db.meta = _meta
+atteso("...interrotta a metà: niente resta fatto", [interrotta, str(sorted(r[0] for r in k.execute("SELECT nome FROM servizi"))),
+       str(db.meta(k, "now_pass"))], "si", "['NOW']", "None")
+k.close(); k = db.apri(fpass); k.close(); k = db.apri(fpass)          # rilanciata, e una seconda volta
+sv = {r["nome"]: r for r in k.execute("SELECT * FROM servizi")}
+ENT, CIN, SPO = (sv[n]["id"] for n in db.NOW_PASS)
+atteso("...rilanciata: NOW diventa Entertainment (stesso id, stato e storico), nascono Cinema+Entertainment e Sport, una volta sola",
+       [str(sorted(sv)), f"{ENT} {sv['NOW Entertainment']['stato']} {sv['NOW Entertainment']['solo_tipo']}",
+        f"{sv['NOW Cinema+Entertainment']['livello_di']} {sv['NOW Cinema+Entertainment']['stato']} {sv['NOW Cinema+Entertainment']['prezzo']}",
+        f"{sv['NOW Sport']['nel_piano']}", str(k.execute("SELECT COUNT(*) FROM addebiti WHERE servizio_id=40").fetchone()[0])],
+       "['NOW Cinema+Entertainment', 'NOW Entertainment', 'NOW Sport']", "40 attivo tv", "40 mai None", "0", "1")
+
+def titolo_pass(tid, nome, pronto, ore=None, episodi=0):
+    tipo, n = tid.split(":")
+    k.execute("INSERT INTO titoli (id, tipo, tmdb_id, titolo, durata, dettagli) VALUES (?,?,?,?,?,1)", (tid, tipo, int(n), nome, ore and int(ore * 60)))
+    if tipo == "tv":
+        k.execute("INSERT INTO stagioni (titolo_id, numero, episodi, uscita) VALUES (?,1,?,?)", (tid, episodi, pronto))
+        for i in range(episodi):
+            k.execute("INSERT INTO episodi VALUES (?,1,?,?,?,50)", (tid, i + 1, f"Ep {i + 1}", pronto))
+    k.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES (?,?)", (tid, D.isoformat()))
+    k.execute("INSERT INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES (?,39,'flatrate',?)", (tid, (D - dt.timedelta(100)).isoformat()))
+titolo_pass("movie:201", "Film su NOW", (D - dt.timedelta(30)).isoformat(), ore=2)
+titolo_pass("tv:202", "Serie su NOW", (D - dt.timedelta(30)).isoformat(), episodi=6)
+k.commit()
+dove = lambda tid, **kw: sorted(logica.servizi_disponibili(k, tid, **kw).values())
+atteso("pass: il film solo su Cinema+Entertainment, la serie su tutti e due",
+       [str(dove("movie:201")), str(dove("tv:202"))], "['NOW Cinema+Entertainment']", "['NOW Cinema+Entertainment', 'NOW Entertainment']")
+k.execute("INSERT INTO pass_titoli VALUES ('tv:202', ?, ?)", (CIN, D.isoformat()))
+k.execute("INSERT INTO pass_titoli VALUES ('movie:201', ?, ?)", (ENT, D.isoformat()))
+atteso("...scelta a mano: la serie che sta in Cinema, il film che basta Entertainment",
+       [str(dove("tv:202")), str(dove("movie:201"))], "['NOW Cinema+Entertainment']", "['NOW Cinema+Entertainment', 'NOW Entertainment']")
+k.execute("DELETE FROM pass_titoli")
+k.execute("INSERT INTO correzioni VALUES ('tv:202', ?, ?)", (CIN, D.isoformat()))
+atteso("...«non c'è davvero» sul livello Cinema: fuori, ma resta fra i grezzi (la correzione si può togliere)",
+       [str(dove("tv:202")), str(dove("tv:202", grezzi=True))], "['NOW Entertainment']", "['NOW Cinema+Entertainment', 'NOW Entertainment']")
+k.execute("DELETE FROM correzioni")
+k.execute("INSERT INTO correzioni VALUES ('tv:202', ?, ?)", (ENT, D.isoformat()))
+atteso("...«non c'è davvero» sul pass base vale anche per Cinema+Entertainment (stessi provider)", [str(dove("tv:202"))], "[]")
+k.execute("DELETE FROM correzioni")
+# appena migrato: Cinema+Entertainment senza prezzo, Entertainment attivo, solo serie
+k.execute("UPDATE servizi SET stato='attivo', rinnovo=?, prezzo=7.49 WHERE id=?", ((D + dt.timedelta(10)).isoformat(), ENT))
+k.execute("INSERT INTO servizi (nome, prezzo, stato) VALUES ('Altro', 6.99, 'mai')")
+k.execute("DELETE FROM miei WHERE titolo_id='movie:201'"); k.commit()
+pk = logica.piano(k, D, ore_mese=25)
+atteso("...appena migrato (Cinema senza prezzo): resta Entertainment, nessun «Passa a»",
+       [str(sorted({(n, a) for i, n, a in [(q["i"], x["s"]["nome"], x["azione"]) for q in pk["periodi"] for x in q["voci"]]})),
+        str([a["testo"] for a in pk["azioni"] if a["s"]["id"] == CIN])],
+       "[('NOW Entertainment', 'rinnova')]", "['Non ti serve nei prossimi sei mesi']")
+k.execute("DELETE FROM servizi WHERE nome='Altro'")
+k.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES ('movie:201', ?)", (D.isoformat(),)); k.commit()
+k.execute("UPDATE servizi SET stato='mai', rinnovo=NULL, prezzo=7.49 WHERE id=?", (ENT,))
+k.execute("UPDATE servizi SET prezzo=11.99 WHERE id=?", (CIN,))
+k.execute("UPDATE servizi SET stato='attivo', prezzo=34.99, rinnovo=? WHERE id=?", ((D + dt.timedelta(5)).isoformat(), SPO))
+k.execute("DELETE FROM miei WHERE titolo_id='movie:201'"); k.commit()
+pk = logica.piano(k, D, ore_mese=25)
+voci = lambda p: [(q["i"], x["s"]["nome"], x["azione"]) for q in p["periodi"] for x in q["voci"]]
+atteso("piano: solo serie su NOW -> Entertainment (7,49), mai Cinema; Sport fuori dal piano",
+       [str(voci(pk)), str(SPO in pk["servizi"]), str(any(a["s"]["id"] == SPO for a in pk["azioni"])), f"{pk['spesa']:.2f}"],
+       "[(0, 'NOW Entertainment', 'attiva')]", "False", "False", "7.49")
+k.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES ('movie:201', ?)", (D.isoformat(),)); k.commit()
+pk = logica.piano(k, D, ore_mese=25)
+per_periodo = {}
+for i, n, a in voci(pk):
+    if a != "pagato":
+        per_periodo.setdefault(i, set()).add(n)
+atteso("...serie + film: Cinema+Entertainment per tutti e due, mai due pass nello stesso periodo",
+       [str(voci(pk)), str(max(len(v) for v in per_periodo.values())), f"{pk['spesa']:.2f}"],
+       "[(0, 'NOW Cinema+Entertainment', 'attiva')]", "1", "11.99")
+k.execute("UPDATE servizi SET stato='attivo', rinnovo=? WHERE id=?", ((D + dt.timedelta(20)).isoformat(), ENT))
+k.execute("UPDATE miei SET stagioni_viste='1' WHERE titolo_id='tv:202'"); k.commit()
+pk = logica.piano(k, D, ore_mese=25)
+az = {a["s"]["nome"]: a["testo"] for a in pk["azioni"]}
+atteso("...Entertainment attivo e un film: «Passa a Cinema+Entertainment», Entertainment si disdice",
+       [az.get("NOW Cinema+Entertainment", ""), az.get("NOW Entertainment", "")],
+       "Passa a NOW Cinema+Entertainment adesso, al posto di NOW Entertainment", "Disdici prima del 21 ott")
+# offerta: prezzo scontato fino all'ultimo addebito scontato, poi pieno
+k.execute("UPDATE servizi SET prezzo_offerta=3.49, offerta_fino=? WHERE id=?", ((D + dt.timedelta(51)).isoformat(), ENT)); k.commit()
+se = k.execute("SELECT * FROM servizi WHERE id=?", (ENT,)).fetchone()
+atteso("offerta: 3,49 fino all'ultimo addebito scontato, poi 7,49; primo rinnovo pieno dopo la fine",
+       [f"{logica.prezzo_al(se, D + dt.timedelta(51))} {logica.prezzo_al(se, D + dt.timedelta(52))}",
+        str(logica.primo_pieno(se, D)), str(logica.prezzo_mese(se, 9.0, D + dt.timedelta(90)))],
+       "3.49 7.49", str(logica.piu_mesi(D + dt.timedelta(20), 2)), "(7.49, False)")
+atteso("...«se non cambi niente» conta 3,49 e poi 7,49",
+       [str([(x["giorno"].isoformat(), x["importo"]) for x in spesa.addebiti_senza({ENT: se}, D, D + dt.timedelta(81))])],
+       str([((D + dt.timedelta(20)).isoformat(), 3.49), (logica.piu_mesi(D + dt.timedelta(20), 1).isoformat(), 3.49),
+            (logica.piu_mesi(D + dt.timedelta(20), 2).isoformat(), 7.49)]))
+ev = logica.scadenze(k, logica.piu_mesi(D + dt.timedelta(20), 2) - dt.timedelta(5)); k.commit()
+atteso("...una settimana prima del primo rinnovo pieno arriva l'avviso", [x for x in ev if "offerta" in x],
+       "NOW Entertainment: l'offerta finisce, dal rinnovo del 21/12/2026 paghi 7,49 € invece di 3,49 €")
+imp = k.execute("SELECT importo FROM addebiti WHERE servizio_id=? AND giorno=?", (ENT, (D + dt.timedelta(20)).isoformat())).fetchone()
+atteso("...l'addebito registrato è quello scontato", [str(imp and imp[0])], "3.49")
+# vincolo: i mesi dell'offerta sono già spesi, e finché dura non si cambia pass
+k.execute("UPDATE servizi SET rinnovo=?, offerta_fino=?, offerta_vincolo=1 WHERE id=?",
+          ((D + dt.timedelta(20)).isoformat(), (D + dt.timedelta(110)).isoformat(), ENT)); k.commit()
+pk = logica.piano(k, D, ore_mese=25)
+se = k.execute("SELECT * FROM servizi WHERE id=?", (ENT,)).fetchone()
+az = {a["s"]["nome"]: a["testo"] for a in pk["azioni"]}
+rinvii = [r["motivo"] for q in pk["periodi"] for r in q["rinvii"] if r["s"]["id"] == CIN]
+atteso("vincolo: Entertainment già pagato fino alla fine del vincolo, Cinema aspetta, disdetta al primo rinnovo pieno",
+       [str(pk["pagato_iniziale"][ENT]), str(any(n == "NOW Cinema+Entertainment" and a != "pagato" and i < 3 for i, n, a in voci(pk))),
+        rinvii[0] if rinvii else "", az.get("NOW Entertainment", "")],
+       str(logica.vincolo_fino(se, D)), "False", "aspetta: NOW Entertainment è vincolato fino al",
+       f"Disdici prima del {logica.breve(logica.primo_pieno(se, D))}")
+ca = spesa.addebiti_piano(pk, D)
+atteso("...«col piano» i mesi vincolati si pagano lo stesso, al prezzo scontato",
+       [str([(x["giorno"].isoformat(), x["importo"]) for x in ca if x["sid"] == ENT and x.get("vincolo")])],
+       str([(logica.piu_mesi(D + dt.timedelta(20), m).isoformat(), 3.49) for m in range(3)]))
+k.execute("UPDATE servizi SET rinnovo=? WHERE id=?", ((D + dt.timedelta(5)).isoformat(), SPO))
+k.execute("DELETE FROM addebiti WHERE servizio_id=?", (SPO,)); k.commit()     # il giro di prima li aveva gia' registrati
+rk = spesa.calcola(k, D, D, D + dt.timedelta(60), pk, {})
+sport = [r for r in rk["righe"] if r["s"]["id"] == SPO]
+atteso("Sport: in Spesa, con il suo addebito anche «col piano»",
+       [str(bool(sport)), str([(x["giorno"].isoformat(), x["importo"]) for x in rk["carichi"] if x["sid"] == SPO])],
+       "True", str([((D + dt.timedelta(5)).isoformat(), 34.99), (logica.piu_mesi(D + dt.timedelta(5), 1).isoformat(), 34.99)]))
+k.close()
+
+# --- offerte vincolate da valutare --------------------------------------------
+v = db.apri(pathlib.Path(os.environ["PALINSESTO_DATI"]) / "offerte.db")
+db.meta(v, "storico_dal", (D - dt.timedelta(30)).isoformat())
+for sid, nome in ((1, "Pieno"), (2, "Poco")):
+    v.execute("INSERT INTO servizi (id, nome, stato, prezzo, ciclo) VALUES (?,?,'mai',10.0,'mese')", (sid, nome))
+    v.execute("INSERT INTO provider (id, nome, servizio_id) VALUES (?,?,?)", (sid, nome, sid))
+def serie_v(n, sid, episodi):
+    tid = f"tv:{n}"
+    v.execute("INSERT INTO titoli (id, tipo, tmdb_id, titolo, dettagli) VALUES (?,?,?,?,1)", (tid, "tv", n, f"Serie {n}"))
+    v.execute("INSERT INTO stagioni (titolo_id, numero, episodi, uscita) VALUES (?,1,?,?)", (tid, episodi, (D - dt.timedelta(60)).isoformat()))
+    for i in range(episodi):
+        v.execute("INSERT INTO episodi VALUES (?,1,?,?,?,50)", (tid, i + 1, f"Ep {i + 1}", (D - dt.timedelta(60)).isoformat()))
+    v.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES (?,?)", (tid, D.isoformat()))
+    v.execute("INSERT INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES (?,?,'flatrate',?)", (tid, sid, (D - dt.timedelta(100)).isoformat()))
+for n in range(301, 306):
+    serie_v(n, 1, 40)                                 # ~166 ore: tutti i 6 periodi e oltre
+serie_v(310, 2, 6)                                    # 5 ore: un periodo
+v.execute("INSERT INTO stati_servizi VALUES (1, ?, 'attivo')", ((D - dt.timedelta(30)).isoformat(),))
+v.execute("INSERT INTO stati_servizi VALUES (2, ?, 'no')", ((D - dt.timedelta(30)).isoformat(),))
+ins = lambda sid, prezzo, mesi, fino=None: v.execute(
+    "INSERT INTO offerte_disponibili (servizio_id, prezzo, mesi, attivabile_fino, creata) VALUES (?,?,?,?,?)", (sid, prezzo, mesi, fino, D.isoformat()))
+ins(1, 5.0, 6); ins(2, 5.0, 6); ins(1, 5.0, 12); ins(2, 1.0, 3, (D - dt.timedelta(1)).isoformat())
+v.commit()
+pv = logica.piano(v, D, 25, ancora=logica.ancora_piano(v, D))
+esiti = lambda stima: [(x["o"]["servizio_id"], x["o"]["mesi"], x["esito"]) for x in logica.valuta_offerte(v, D, pv, stima)]
+e1 = logica.valuta_offerte(v, D, pv, "prudente")
+atteso("offerte: usato tutti i mesi -> conviene; mai nel piano (ore piene) -> no; scaduta non valutata; 12 mesi prudente -> no",
+       [str(esiti("prudente")), f"{pv['spesa']:.2f}", str([(x["con"], x["senza"], x["soglia"]) for x in e1 if x["esito"] in ("conviene", "no")])],
+       "[(2, 3, 'scaduta'), (1, 6, 'conviene'), (1, 12, 'no'), (2, 6, 'no')]", "60.00", "[(40.0, 60.0, 3), (70.0, 60.0, 6), (90.0, 60.0, 3)]")
+atteso("...12 mesi: dalle abitudini (sempre attivo finora) e col piano allungato -> conviene",
+       [str([e for e in esiti("abitudini") if e[1] == 12]), str([e for e in esiti("lungo") if e[1] == 12])],
+       "[(1, 12, 'conviene')]", "[(1, 12, 'conviene')]")
+b = logica.piano(v, D, 25, ancora=logica.ancora_piano(v, D), ipotesi={1: logica.piu_mesi(D, 6) - dt.timedelta(1)})
+atteso("...nell'ipotesi il servizio vincolato non costa in nessun periodo, anche dopo l'ottimizzazione; niente scritto in azioni_attese",
+       [str(sum(x["costo"] for q in b["periodi"] for x in q["voci"] if x["s"]["id"] == 1)),
+        str(v.execute("SELECT COUNT(*) FROM azioni_attese").fetchone()[0])], "0", "0")
+db.meta(v, "piano_ancora", (D - dt.timedelta(400)).isoformat()); v.commit()      # ancora fissata piu' di un anno fa
+pvo = logica.piano(v, D, 25, ancora=logica.ancora_piano(v, D))
+lungo12 = [x for x in logica.valuta_offerte(v, D, pvo, "lungo") if x["o"]["mesi"] == 12]
+atteso("...piano allungato con un'ancora vecchia: i periodi si contano da quello in corso, non dall'ancora",
+       [lungo12[0]["nota"][:19] if lungo12 else ""], "piano di 13 periodi")
+db.meta(v, "piano_ancora", D.isoformat())
+v.execute("UPDATE servizi SET stato='attivo', rinnovo=?, pausa_fino=? WHERE id=2", ((D + dt.timedelta(5)).isoformat(), (D + dt.timedelta(40)).isoformat()))
+v.execute("INSERT INTO servizi (id, nome, stato, prezzo, ciclo, livello_di) VALUES (3, 'Pieno+', 'mai', 12.0, 'mese', 1)")
+v.execute("UPDATE servizi SET stato='attivo', rinnovo=?, prezzo_offerta=5, offerta_fino=?, offerta_vincolo=1 WHERE id=1",
+          ((D + dt.timedelta(10)).isoformat(), (D + dt.timedelta(200)).isoformat()))
+ins(3, 8.0, 12); v.commit()
+pv = logica.piano(v, D, 25, ancora=logica.ancora_piano(v, D))
+ee = {(x["o"]["servizio_id"], x["o"]["mesi"]): (x["esito"], x.get("chi")) for x in logica.valuta_offerte(v, D, pv, "prudente")}
+atteso("...non si valutano: altro livello vincolato (si aspetta la fine), pausa chiesta, vincolo proprio",
+       [str(ee.get((3, 12))), str(ee.get((2, 6))), str(ee.get((1, 6)))],
+       "('vincolato', 'Pieno')", "('pausa', 'Poco')", "('vincolato', 'Pieno')")
+s2 = dict(v.execute("SELECT * FROM servizi WHERE id=2").fetchone(), pausa_fino=None, rinnovo=D.isoformat())
+atteso("...il giorno del rinnovo (già addebitato pieno) l'offerta parte dal rinnovo dopo",
+       [str(logica.inizio_offerta(s2, D))], str(logica.piu_mesi(D, 1)))
+v.close()
+
+# per prova_web.py: due addebiti evitabili nel database che serve la pagina di prova
+sid_web = c.execute("SELECT id FROM servizi ORDER BY id LIMIT 1").fetchone()[0]
+c.executemany("INSERT OR IGNORE INTO addebiti (servizio_id, giorno, importo, origine, evitabile, registrato) VALUES (?,?,9.99,'rinnovo','Disdici prima del rinnovo',?)",
+              [(sid_web, (dt.date.today() - dt.timedelta(days=k)).isoformat(), D.isoformat()) for k in (1, 2)])
+c.commit()
+# per prova_web.py: gli arrivi sono contati dal giro finto (d50), la pagina dalla data
+# vera; spostati dello stesso scarto restano futuri qualunque giorno si collaudi
+c.execute("UPDATE in_arrivo SET data=date(data, ?)", (f"{(dt.date.today() - d50).days:+d} days",))
+# per prova_web.py: un film su NOW, per la scelta del pass nella scheda
+c.execute("INSERT OR IGNORE INTO titoli (id, tipo, tmdb_id, titolo, durata, dettagli, aggiornato) VALUES ('movie:3','movie',3,'Film su NOW',100,1,?)",
+          (dt.datetime.now().isoformat(),))
+c.execute("INSERT OR IGNORE INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES ('movie:3',39,'flatrate',?)", (D.isoformat(),))
+c.commit()
 
 print(f"\n{'TUTTO OK' if not ERRORI else f'{len(ERRORI)} CASI SBAGLIATI'} — database in {db.DATI}")
 sys.exit(1 if ERRORI else 0)

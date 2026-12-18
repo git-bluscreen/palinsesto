@@ -11,14 +11,14 @@ garantirlo, questa e' la seconda serratura.
 Le copertine passano da /img (cache su disco): il telefono non parla mai con
 TMDB e la CSP resta 'self'.
 """
-import datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, sys, threading, time
+import collections, datetime as dt, hashlib, hmac, json, os, pathlib, re, secrets, sys, threading, time
 
 import pyotp, requests
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 
 QUI = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(QUI))
-import accessi, calendario, cambiamenti, config, db, logica, tmdb
+import accessi, calendario, cambiamenti, config, db, logica, spesa, tmdb
 
 CONF        = tmdb.CONF
 UTENTE      = CONF / "utente.json"
@@ -398,7 +398,49 @@ def carica_episodi(tid, tmdb_id):
 
 
 def disponibilita(tid):
-    """[(servizio o None, provider, offerta, dal)] adesso, servizi seguiti prima."""
+    """[(servizio o None, provider, offerta, dal)] adesso, servizi seguiti prima.
+    Un servizio a livelli (pass) diventa una riga per ogni livello che basta."""
+    righe = _disponibilita(tid)
+    if not any(r["sid"] for r in righe):
+        return righe
+    serv = {s["id"]: s for s in c().execute("SELECT * FROM servizi")}
+    figli = collections.defaultdict(list)
+    for s in serv.values():
+        if s["livello_di"]:
+            figli[s["livello_di"]].append(s)
+    if not figli and not any(s["solo_tipo"] for s in serv.values()):
+        return righe
+    corretti = logica.corretti(c(), tid)
+    out = []
+    for r in righe:
+        if not r["sid"] or (r["sid"] not in figli and not serv[r["sid"]]["solo_tipo"]):
+            out.append(r); continue
+        validi = logica.livelli(c(), tid, {r["sid"]})
+        for s in [serv[r["sid"]]] + figli.get(r["sid"], []):
+            if s["id"] in validi:
+                out.append(dict(r, sid=s["id"], servizio=s["nome"], stato=s["stato"], fine=s["fine"], seguito=s["seguito"],
+                                pausa_fino=s["pausa_fino"], pausa_dal=s["pausa_dal"], corretto=s["id"] in corretti))
+    return out
+
+
+def livelli_del_titolo(tid):
+    """Per la scheda: i livelli di un servizio a pass su cui c'e' il titolo, quello
+    che basta e se l'ha scelto l'utente. None se il titolo non e' su un servizio a pass."""
+    base = {r[0] for r in c().execute("""SELECT DISTINCT p.servizio_id FROM disponibilita d JOIN provider p ON p.id=d.provider_id
+                                         WHERE d.titolo_id=? AND d.fino IS NULL AND p.servizio_id IS NOT NULL""", (tid,))}
+    for sid in base:
+        s = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+        figli = c().execute("SELECT * FROM servizi WHERE livello_di=? ORDER BY ordine, nome", (sid,)).fetchall()
+        if not s["solo_tipo"] or not figli:
+            continue
+        scelto = c().execute("SELECT servizio_id FROM pass_titoli WHERE titolo_id=?", (tid,)).fetchone()
+        scelto = scelto[0] if scelto and scelto[0] in {s["id"]} | {f["id"] for f in figli} else None
+        basta = s if sid in logica.livelli(c(), tid, {sid}) else figli[0]
+        return dict(leggero=s, pieni=figli, basta=basta, scelto=scelto)
+    return None
+
+
+def _disponibilita(tid):
     return c().execute("""
         SELECT d.offerta, d.dal, p.id AS pid, p.nome AS provider, p.logo AS plogo,
                s.id AS sid, s.nome AS servizio, s.stato, s.fine, s.seguito, s.pausa_fino, s.pausa_dal,
@@ -433,15 +475,19 @@ def arrivi(sid=None, quanti=None):
     q = """SELECT a.*, s.nome AS servizio, t.titolo, t.poster, t.tipo, t.generi_id, t.id,
                   EXISTS(SELECT 1 FROM miei m WHERE m.titolo_id=a.titolo_id) AS mio
            FROM in_arrivo a JOIN servizi s ON s.id=a.servizio_id JOIN titoli t ON t.id=a.titolo_id
-           WHERE s.seguito=1 AND a.data >= ?
+           WHERE a.data >= ?
              AND NOT EXISTS (SELECT 1 FROM nascosti n WHERE n.titolo_id=a.titolo_id)
-             AND NOT EXISTS (SELECT 1 FROM correzioni k WHERE k.titolo_id=a.titolo_id AND k.servizio_id=a.servizio_id)""" + \
-        (" AND a.servizio_id=?" if sid else "") + " ORDER BY a.data, t.titolo"
+           ORDER BY a.data, t.titolo"""
     out = {}
-    righe = c().execute(q, (oggi().isoformat(), sid) if sid else (oggi().isoformat(),)).fetchall()
+    righe = c().execute(q, (oggi().isoformat(),)).fetchall()
     for r in righe:
+        if fuori_italia(r):
+            continue
+        dove = dove_arrivo(r)
+        if not dove or (sid and sid not in dove):
+            continue
         x = out.setdefault(r["titolo_id"], dict(r=r, dove={}))
-        x["dove"][r["servizio_id"]] = r["servizio"]
+        x["dove"].update(dove)
     punti = logica.interesse(c(), [x["r"] for x in out.values()], logica.gusti(c(), oggi()))
     for tid, x in out.items():
         x["interesse"], x["motivo"] = punti[tid]
@@ -454,9 +500,34 @@ def arrivi(sid=None, quanti=None):
     return v
 
 
+def dove_arrivo(r):
+    """{servizio: nome} di una riga di in_arrivo: i livelli che bastano (pass), seguiti, non corretti."""
+    ids = logica.livelli(c(), r["titolo_id"], {r["servizio_id"]})
+    corretti = logica.corretti(c(), r["titolo_id"])
+    return {s["id"]: s["nome"] for s in c().execute(
+        f"SELECT id, nome FROM servizi WHERE seguito=1 AND id IN ({','.join('?' * len(ids))}) ORDER BY ordine, nome", tuple(ids))
+        if s["id"] not in corretti} if ids else {}
+
+
+def fuori_italia(r):
+    """Una riga di in_arrivo («Stagione 4», «S04E05») di una stagione segnata
+    «non ancora in Italia», con data americana prima dell'arrivo da noi."""
+    m = re.match(r"(?:Stagione |S)(\d+)", r["cosa"] or "")
+    if not m or r["genere"] not in ("stagione", "episodi"):
+        return False
+    dal = db.non_in_italia(c(), r["titolo_id"], oggi().isoformat()).get(int(m.group(1)), "")
+    return dal is None or r["data"] < dal
+
+
 def conta_arrivi():
-    return c().execute("""SELECT s.id, s.nome, COUNT(*) AS n FROM in_arrivo a JOIN servizi s ON s.id=a.servizio_id
-                           WHERE s.seguito=1 AND a.data >= ? GROUP BY s.id ORDER BY s.ordine""", (oggi().isoformat(),)).fetchall()
+    conta = collections.Counter()
+    nomi = {}
+    for r in c().execute("""SELECT a.* FROM in_arrivo a JOIN servizi s ON s.id=a.servizio_id
+                            WHERE a.data >= ? ORDER BY s.ordine""", (oggi().isoformat(),)).fetchall():
+        for k, nome in dove_arrivo(r).items():
+            nomi[k] = nome
+            conta[k] += 0 if fuori_italia(r) else 1
+    return [dict(id=k, nome=v, n=conta[k]) for k, v in nomi.items() if conta[k]]
 
 
 def consigliati(sid=None, quanti=24):
@@ -495,7 +566,7 @@ def casa():
     eventi = c().execute("""SELECT e.*, t.poster, t.titolo AS nome FROM eventi e LEFT JOIN titoli t ON t.id=e.titolo_id
                             WHERE e.tipo != 'catalogo' AND e.quando >= ? ORDER BY e.quando DESC, e.id DESC LIMIT 12""",
                          ((o - dt.timedelta(days=14)).isoformat(),)).fetchall()
-    return render_template("casa.html", consigli=consigli, cam=cam, breve=logica.breve, domani=(o + dt.timedelta(days=1)).isoformat(), prossime=prossime[:12], eventi=eventi, consigliati=consigliati(),
+    return render_template("casa.html", consigli=consigli, cam=cam, da_confermare=spesa.da_confermare(c()), breve=logica.breve, domani=(o + dt.timedelta(days=1)).isoformat(), prossime=prossime[:12], eventi=eventi, consigliati=consigliati(),
                            arrivi=arrivi(quanti=8), conta_arrivi=conta_arrivi(),
                            lista_dv=int(db.meta(c(), "lista_da_vedere") or 0),
                            ultimo_giro=db.meta(c(), "ultimo_giro"), senza_chiave=api() is None, file_tmdb=CONF / "tmdb",
@@ -542,14 +613,26 @@ def scheda(tipo, tmdb_id):
                            FROM liste l ORDER BY ordine, nome""", (tid,)).fetchall()
     eventi = c().execute("SELECT * FROM eventi WHERE titolo_id=? ORDER BY quando DESC, id DESC LIMIT 10", (tid,)).fetchall()
     riep = db.riepilogo(c(), tid, m, oggi().isoformat())
-    uscite = [s for s in stagioni if s["numero"] > 0 and s["uscita"] and s["uscita"] <= oggi().isoformat()]
+    italia = {r[0]: r[1] for r in c().execute("SELECT numero, dal FROM stagioni_italia WHERE titolo_id=?", (tid,))}
+    fuori = db.non_in_italia(c(), tid, oggi().isoformat())
+    uscite = [s for s in stagioni if s["numero"] > 0 and s["uscita"] and s["uscita"] <= oggi().isoformat()
+              and s["numero"] not in fuori]
     # «tutte viste»: ogni stagione uscita e' vista, o in pari (visti tutti gli episodi gia' usciti)
     tutte_viste = bool(uscite) and all(
         riep[s["numero"]]["vista"] or (riep[s["numero"]]["noti"] and riep[s["numero"]]["usciti"] and not riep[s["numero"]]["da_vedere"])
         for s in uscite)
     nascosto = bool(c().execute("SELECT 1 FROM nascosti WHERE titolo_id=?", (tid,)).fetchone())
     return render_template("scheda.html", t=t, m=m, nascosto=nascosto, riep=riep, tutte_viste=tutte_viste, episodi=episodi, stagioni=stagioni, liste=liste,
-                           disp=disponibilita(tid), eventi=eventi, abbonato=abbonato, o=oggi().isoformat())
+                           disp=disponibilita(tid), pass_titolo=livelli_del_titolo(tid), eventi=eventi, abbonato=abbonato, o=oggi().isoformat(),
+                           italia=italia, fuori=fuori,
+                           domani=(oggi() + dt.timedelta(days=1)).isoformat())
+
+
+# scelte su un titolo che possono cambiare il piano: si dicono in Spesa («perche' e' cambiata»)
+AZIONI_PIANO = {"visto": "visto o non visto", "stagione": "stagione segnata", "episodio": "episodio segnato",
+                "tutte_viste": "tutto visto", "tutte_da_vedere": "tutto da vedere", "lista": "lista cambiata",
+                "rimuovi": "tolto dai tuoi titoli", "italia": "stagione «non ancora in Italia» cambiata", "non_ce": "segnato «non c'è»", "ce_di_nuovo": "segnato «c'è di nuovo»",
+                "pass": "pass cambiato"}
 
 
 @app.route("/t/<tipo>/<int:tmdb_id>", methods=["POST"])
@@ -604,7 +687,14 @@ def scheda_azione(tipo, tmdb_id):
         ancora = f"#s{n}"
     elif az == "tutte_viste":
         mio(tid, crea=True)
-        c().execute("UPDATE miei SET viste_fino=? WHERE titolo_id=?", (oggi().isoformat(), tid))
+        # «viste fino a oggi» con le date americane segnerebbe anche una stagione
+        # che in Italia non c'e' ancora: ci si ferma al giorno prima della sua uscita
+        fino = oggi()
+        fuori = db.non_in_italia(c(), tid, oggi().isoformat())
+        for n, u in c().execute("SELECT numero, uscita FROM stagioni WHERE titolo_id=? AND uscita IS NOT NULL", (tid,)):
+            if n in fuori:
+                fino = min(fino, dt.date.fromisoformat(u) - dt.timedelta(days=1))
+        c().execute("UPDATE miei SET viste_fino=? WHERE titolo_id=?", (fino.isoformat(), tid))
         ancora = "#stagioni"
     elif az == "tutte_da_vedere":
         # il contrario: via ogni segno di «visto», dalle tre vie
@@ -612,6 +702,22 @@ def scheda_azione(tipo, tmdb_id):
         c().execute("DELETE FROM visti_ep WHERE titolo_id=?", (tid,))
         c().execute("UPDATE miei SET stagioni_viste='', viste_fino=NULL WHERE titolo_id=?", (tid,))
         ancora = "#stagioni"
+    elif az == "italia":
+        n = request.form.get("n", type=int)
+        if not n or not c().execute("SELECT 1 FROM stagioni WHERE titolo_id=? AND numero=?", (tid, n)).fetchone():
+            abort(400)
+        if request.form.get("modo") == "togli":
+            c().execute("DELETE FROM stagioni_italia WHERE titolo_id=? AND numero=?", (tid, n))
+        else:
+            dal = request.form.get("dal", "").strip() or None
+            if dal:
+                try:
+                    dal = dt.date.fromisoformat(dal).isoformat()
+                except ValueError:
+                    abort(400)
+            c().execute("""INSERT INTO stagioni_italia VALUES (?,?,?) ON CONFLICT(titolo_id, numero)
+                           DO UPDATE SET dal=excluded.dal""", (tid, n, dal))
+        ancora = f"#s{n}"
     elif az == "lista":
         lid = request.form.get("lista", type=int)
         if not c().execute("SELECT 1 FROM liste WHERE id=?", (lid,)).fetchone():
@@ -635,6 +741,19 @@ def scheda_azione(tipo, tmdb_id):
         else:
             c().execute("DELETE FROM correzioni WHERE titolo_id=? AND servizio_id=?", (tid, sid))
         ancora = "#dove"
+    elif az == "pass":
+        # il livello che basta per il titolo, dove TMDB non distingue i pass; vuoto = automatico
+        sid = request.form.get("servizio", type=int)
+        lv = livelli_del_titolo(tid)
+        if not lv:
+            abort(400)
+        if sid:
+            if sid not in {lv["leggero"]["id"]} | {f["id"] for f in lv["pieni"]}:
+                abort(400)
+            c().execute("INSERT OR REPLACE INTO pass_titoli VALUES (?,?,?)", (tid, sid, oggi().isoformat()))
+        else:
+            c().execute("DELETE FROM pass_titoli WHERE titolo_id=?", (tid,))
+        ancora = "#dove"
     elif az == "nascondi":
         if mio(tid):
             abort(400)          # un mio titolo si toglie con «rimuovi», non si nasconde
@@ -643,7 +762,7 @@ def scheda_azione(tipo, tmdb_id):
             c().execute("DELETE FROM consigliati WHERE titolo_id=?", (tid,))
     else:
         abort(400)
-    if az in ("non_ce", "ce_di_nuovo"):
+    if az in ("non_ce", "ce_di_nuovo", "pass"):
         if mio(tid):
             logica.sincronizza_da_vedere(c(), oggi(), solo=tid)    # un servizio in meno puo' cambiare cosa c'e' da vedere
     elif az not in ("rimuovi", "nascondi"):
@@ -653,6 +772,9 @@ def scheda_azione(tipo, tmdb_id):
             c().execute("UPDATE miei SET tolto_auto=NULL WHERE titolo_id=?", (tid,))   # scelta a mano: vince lei
         else:
             logica.sincronizza_da_vedere(c(), oggi(), solo=tid)
+    if az in AZIONI_PIANO:
+        nome = c().execute("SELECT titolo FROM titoli WHERE id=?", (tid,)).fetchone()[0] or tid
+        spesa.causa(c(), f"«{nome}»: {AZIONI_PIANO[az]}")
     c().commit()
     torna = request.form.get("torna", "")
     if torna.startswith("/") and not torna.startswith("//"):
@@ -677,6 +799,7 @@ def consigliati_azione():
         c().execute("DELETE FROM nascosti WHERE titolo_id=?", (tid,))
         if lid:
             c().execute("INSERT OR IGNORE INTO lista_titoli VALUES (?,?,?)", (lid, tid, oggi().isoformat()))
+        spesa.causa(c(), f"«{c().execute('SELECT titolo FROM titoli WHERE id=?', (tid,)).fetchone()[0] or tid}»: aggiunto dai consigliati")
         c().commit()
         assicura_scheda(m.group(1), int(m.group(2)))
     else:
@@ -813,6 +936,13 @@ def novita():
                            servizio=servizio, base=base, giorni=giorni)
 
 
+def offerte_di():
+    out = collections.defaultdict(list)
+    for r in c().execute("SELECT * FROM offerte_disponibili ORDER BY attivabile_fino IS NULL, attivabile_fino, id"):
+        out[r["servizio_id"]].append(r)
+    return out
+
+
 @app.route("/abbonamenti")
 def abbonamenti():
     o = oggi()
@@ -821,9 +951,18 @@ def abbonamenti():
     servizi = c().execute("SELECT * FROM servizi ORDER BY seguito DESC, ordine, nome").fetchall()
     mensile = 0.0
     for s in servizi:
-        if s["stato"] == "attivo" and s["prezzo"] and not logica.in_pausa(s, o):
-            mensile += s["prezzo"] / (12 if s["ciclo"] == "anno" else 1)
-    return render_template("abbonamenti.html", servizi=servizi, consigli=consigli, mensile=mensile, o=o,
+        pr = logica.prezzo_al(s, logica.data(s["rinnovo"]) if s["rinnovo"] else o)    # il prossimo addebito
+        if s["stato"] == "attivo" and pr and not logica.in_pausa(s, o):
+            mensile += pr / (12 if s["ciclo"] == "anno" else 1)
+    generali = spesa.promemoria_generali(c())
+    avviso_pass = db.meta(c(), "avviso_pass") == "1"
+    return render_template("abbonamenti.html", servizi=servizi, consigli=consigli, mensile=mensile, o=o, generali=generali,
+                           avviso_pass=avviso_pass, nomi={s["id"]: s["nome"] for s in servizi},
+                           offerte_disp=offerte_di(), inizio_offerta=lambda s: logica.inizio_offerta(s, o),
+                           non_attivabile=lambda s: logica.offerta_non_valutabile(s, {x["id"]: x for x in servizi}, o),
+                           prezzo_al=logica.prezzo_al, primo_pieno=lambda s: logica.primo_pieno(s, o),
+                           promemoria_di=lambda s: spesa.leggi_promemoria(s["promemoria"]),
+                           correggi=request.args.get("correggi", type=int),
                            in_pausa=lambda s: logica.in_pausa(s, o), programmata=lambda s: logica.pausa_programmata(s, o))
 
 
@@ -874,19 +1013,19 @@ def rimanda():
         valore = None
     else:
         abort(400)
-    c().execute("UPDATE miei SET rimanda=? WHERE titolo_id=?", (valore, tid)); c().commit()
+    c().execute("UPDATE miei SET rimanda=? WHERE titolo_id=?", (valore, tid))
+    nome = c().execute("SELECT titolo FROM titoli WHERE id=?", (tid,)).fetchone()[0] or tid
+    spesa.causa(c(), f"«{nome}»: " + ("rimandato, solo se gratis" if valore == "gratis" else
+                                      f"non prima del {logica.gm(valore)}" if valore else "non più rimandato"))
+    c().commit()
     log(f"rimanda {tid}: {valore}")
     return torna_a(url_for("piano"))
 
 
 @app.route("/piano/risparmio")
 def piano_risparmio():
-    """Il piano contro la combinazione piu' economica degli stessi servizi (risparmio.py)."""
-    import risparmio
-    o = oggi()
-    logica.scadenze(c(), o); c().commit()
-    r = risparmio.in_sottofondo(o, logica.piano_attuale(c(), o))
-    return render_template("risparmio.html", r=r, breve=logica.breve)
+    """Sostituita dalla pagina Spesa: i vecchi link ci portano."""
+    return redirect(url_for("spesa_pagina"), 301)
 
 
 @app.route("/piano", methods=["GET", "POST"])
@@ -896,6 +1035,8 @@ def piano():
             ore = request.form.get("ore", type=int)
             if not ore or not 1 <= ore <= 200:
                 abort(400)
+            if str(ore) != db.meta(c(), "ore_mese"):
+                spesa.causa(c(), f"Piano: {ore} ore al mese")
             db.meta(c(), "ore_mese", ore); c().commit()
         try:
             calendario.aggiorna(c(), oggi())         # il calendario segue subito il piano nuovo
@@ -904,14 +1045,18 @@ def piano():
         return redirect(url_for("piano"))
     o = oggi()
     logica.scadenze(c(), o); c().commit()
-    ore = int(db.meta(c(), "ore_mese") or logica.ORE_MESE)
-    p = logica.piano(c(), o, ore, ancora=logica.ancora_piano(c(), o))
+    p = logica.piano_attuale(c(), o)
     cam = piano_cambiato(o, p)
     rimandati = c().execute("""SELECT t.*, m.rimanda FROM miei m JOIN titoli t ON t.id=m.titolo_id
                                WHERE m.rimanda IS NOT NULL ORDER BY t.titolo""").fetchall()
     cal = json.loads(db.meta(c(), "calendario_esito") or "null") if calendario.conf() else None
     tre_mesi = lambda d: logica.piu_mesi(logica.data(d) if isinstance(d, str) else d, 3).isoformat()
+    t0 = time.monotonic()
+    offerte = logica.valuta_offerte(c(), o, p)
+    if offerte:
+        log(f"piano: {len(offerte)} offerte valutate in {time.monotonic() - t0:.2f} s")
     return render_template("piano.html", p=p, breve=logica.breve, o=o, cal=cal, tre_mesi=tre_mesi, cam=cam, rimandati=rimandati, domani=(o + dt.timedelta(days=1)).isoformat(),
+                           offerte=offerte, STIME=logica.STIME_OFFERTE,
                            cal_configurato=calendario.conf() is not None)
 
 
@@ -927,7 +1072,8 @@ def campo_data(nome):
 
 @app.route("/abbonamenti/<int:sid>", methods=["POST"])
 def abbonamento_salva(sid):
-    if not c().execute("SELECT 1 FROM servizi WHERE id=?", (sid,)).fetchone():
+    prima = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+    if not prima:
         abort(404)
     stato = request.form.get("stato")
     ciclo = request.form.get("ciclo")
@@ -945,11 +1091,22 @@ def abbonamento_salva(sid):
         proroghe = request.form.get("pausa_proroghe", type=int)
         proroghe = proroghe if proroghe is not None and 0 <= proroghe < 10 else None    # vuoto = non si sa
         stato = "attivo"
-    prezzo = request.form.get("prezzo", "").replace(",", ".").strip()
-    try:
-        prezzo = round(float(prezzo), 2) if prezzo else None
-    except ValueError:
+    def euro(k):
+        x = request.form.get(k, "").replace(",", ".").strip()
+        try:
+            x = round(float(x), 2) if x else None
+        except ValueError:
+            abort(400)
+        if x is not None and not 0 <= x < 10000:
+            abort(400)
+        return x
+    prezzo, offerta = euro("prezzo"), euro("prezzo_offerta")
+    # offerta: prezzo scontato fino al giorno dell'ultimo addebito scontato, poi il pieno;
+    # vincolata = non si disdice prima (il piano conta quei mesi come gia' spesi)
+    offerta_fino = campo_data("offerta_fino") if offerta is not None else None
+    if offerta is not None and not offerta_fino:
         abort(400)
+    vincolo = 1 if offerta is not None and request.form.get("offerta_vincolo") else 0
     fine = campo_data("fine") if stato == "disdetto" else None
     if stato == "disdetto" and not fine and campo_data("rinnovo"):
         # disdetto senza data: resta attivo fino al giorno prima del rinnovo che non avverra'
@@ -962,13 +1119,100 @@ def abbonamento_salva(sid):
     durate = [f"{int(a_passi.group(1))}x{int(a_passi.group(2))}"] if a_passi else \
         sorted({int(x) for x in re.split(r"[,\s]+", grezze) if x.isdigit() and 0 < int(x) <= 366})
     c().execute("""UPDATE servizi SET stato=?, prezzo=?, ciclo=?, rinnovo=?, fine=?, canale=?, conserva_mesi=?, note=?,
-                   pausa_fino=?, pausa_dal=?, pausa_proroghe=?, pausa_durate=? WHERE id=?""",
+                   pausa_fino=?, pausa_dal=?, pausa_proroghe=?, pausa_durate=?,
+                   prezzo_offerta=?, offerta_fino=?, offerta_vincolo=? WHERE id=?""",
                 (stato, prezzo, ciclo, pausa_fino or campo_data("rinnovo"), fine, pulito("canale", 60),
                  conserva if conserva and 0 < conserva < 120 else None, pulito("note", 300), pausa_fino, pausa_dal, proroghe,
-                 ",".join(map(str, durate)) or None, sid))
+                 ",".join(map(str, durate)) or None, offerta, offerta_fino, vincolo, sid))
+    dopo = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+    o = oggi()
+    if spesa.stato_del_giorno(dopo, o) == "attivo" and spesa.stato_del_giorno(prima, o) != "attivo":
+        # attivato (o ripreso) da qui: l'addebito e' un ciclo prima del rinnovo segnato
+        d = logica.ultimo_addebito(dopo, o)
+        if d:
+            spesa.registra_addebito(c(), dopo, d, "attivazione" if prima["stato"] != "attivo" else "ripresa", o)
+    cambiati = [n for k, n in (("stato", "stato"), ("prezzo", "prezzo"), ("ciclo", "ciclo"), ("rinnovo", "rinnovo"), ("fine", "fine"),
+                               ("pausa_fino", "pausa"), ("pausa_dal", "pausa"), ("pausa_durate", "pause concesse"),
+                               ("prezzo_offerta", "offerta"), ("offerta_fino", "offerta"), ("offerta_vincolo", "vincolo"))
+                if prima[k] != dopo[k]]
+    if cambiati:
+        spesa.causa(c(), f"Abbonamenti: {dopo['nome']}, cambiato {', '.join(dict.fromkeys(cambiati))}")
+    spesa.registra_stati(c(), o)
     c().commit()
     log(f"abbonamento {sid}: stato {stato} da {g.tok['sub']}")
     return redirect(url_for("abbonamenti") + f"#s{sid}")
+
+
+FATTI = {"disdetto": "segnato disdetto", "pausa": "segnato in pausa", "ripreso": "segnato ripreso",
+         "prolungata": "pausa prolungata", "attivato": "segnato attivato"}
+
+
+@app.route("/abbonamenti/<int:sid>/offerte", methods=["POST"])
+def offerte_servizio(sid):
+    """Offerte vincolate da valutare: aggiungi, togli, «l'ho attivata oggi».
+    Solo servizi mensili che il piano considera (il prezzo dell'offerta e' al mese)."""
+    s = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+    if not s:
+        abort(404)
+    az, o = request.form.get("azione"), oggi()
+    if az != "togli" and (s["ciclo"] != "mese" or not s["nel_piano"] or not s["seguito"]):
+        abort(400)
+    if az == "aggiungi":
+        x = request.form.get("prezzo", "").replace(",", ".").strip()
+        try:
+            prezzo = round(float(x), 2)
+        except ValueError:
+            abort(400)
+        mesi = request.form.get("mesi", type=int)
+        if not 0 <= prezzo < 10000 or not mesi or not 1 <= mesi <= 36:
+            abort(400)
+        note = re.sub(r"[\x00-\x1f\x7f]", " ", request.form.get("note", "")).strip()[:120] or None
+        c().execute("INSERT INTO offerte_disponibili (servizio_id, prezzo, mesi, attivabile_fino, note, creata) VALUES (?,?,?,?,?,?)",
+                    (sid, prezzo, mesi, campo_data("attivabile_fino"), note, o.isoformat()))
+        spesa.causa(c(), f"{s['nome']}: offerta da valutare aggiunta")
+    elif az in ("togli", "attivata"):
+        off = c().execute("SELECT * FROM offerte_disponibili WHERE id=? AND servizio_id=?",
+                          (request.form.get("offerta", type=int), sid)).fetchone()
+        if not off:
+            abort(404)
+        if az == "attivata":
+            serv = {r["id"]: r for r in c().execute("SELECT * FROM servizi")}
+            if logica.offerta_non_valutabile(s, serv, o) or (off["attivabile_fino"] and off["attivabile_fino"] < o.isoformat()):
+                abort(400)                       # vincolo in corso (anche di un altro pass), pausa, offerta scaduta
+            da = logica.inizio_offerta(s, o)
+            fino = logica.piu_mesi(da, off["mesi"] - 1).isoformat()   # ultimo addebito scontato
+            if da == o:                          # non pagato: attivata adesso, primo addebito oggi
+                c().execute("""UPDATE servizi SET stato='attivo', rinnovo=?, fine=NULL, pausa_fino=NULL, pausa_dal=NULL,
+                               prezzo_offerta=?, offerta_fino=?, offerta_vincolo=1 WHERE id=?""",
+                            (logica.piu_mesi(o, 1).isoformat(), off["prezzo"], fino, sid))
+                dopo = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+                spesa.registra_addebito(c(), dopo, o, "attivazione", o)
+            else:                                # gia' pagato fino al rinnovo: l'offerta parte da li'
+                c().execute("UPDATE servizi SET prezzo_offerta=?, offerta_fino=?, offerta_vincolo=1 WHERE id=?",
+                            (off["prezzo"], fino, sid))
+            euro = f"{off['prezzo']:.2f}".replace(".", ",")
+            spesa.causa(c(), f"{s['nome']}: offerta attivata, {euro} € per {off['mesi']} mesi dal {da.strftime('%d/%m/%Y')}")
+            log(f"abbonamento {sid}: offerta {off['id']} attivata ({off['prezzo']} x {off['mesi']}, dal {da}) da {g.tok['sub']}")
+        else:
+            spesa.causa(c(), f"{s['nome']}: offerta da valutare tolta")
+        c().execute("DELETE FROM offerte_disponibili WHERE id=?", (off["id"],))
+    else:
+        abort(400)
+    spesa.registra_stati(c(), o)
+    c().commit()
+    if az == "attivata":
+        try:
+            calendario.aggiorna(c(), o)
+        except Exception as e:
+            log(f"calendario: {e}")
+    torna = request.form.get("torna", "")
+    return redirect(torna if torna.startswith("/") and not torna.startswith("//") else url_for("abbonamenti") + f"#s{sid}")
+
+
+@app.route("/abbonamenti/avviso-pass", methods=["POST"])
+def avviso_pass():
+    db.meta(c(), "avviso_pass", 0); c().commit()
+    return redirect(url_for("abbonamenti"))
 
 
 @app.route("/abbonamenti/<int:sid>/fatto", methods=["POST"])
@@ -1013,6 +1257,11 @@ def abbonamento_fatto(sid):
         c().execute("UPDATE servizi SET stato='attivo', rinnovo=?, fine=NULL WHERE id=?", (rinnovo.isoformat(), sid))
     else:
         abort(400)
+    if az in ("attivato", "ripreso") and not programmata:
+        dopo = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+        spesa.registra_addebito(c(), dopo, o, "attivazione" if az == "attivato" else "ripresa", o)
+    spesa.causa(c(), f"{s['nome']}: {FATTI.get(az, az)}")
+    spesa.registra_stati(c(), o)
     c().commit()
     log(f"abbonamento {sid}: {az} da {g.tok['sub']}")
     try:
@@ -1037,6 +1286,8 @@ def impostazioni():
     except OSError:
         righe, lanciato = [], None
     return render_template("impostazioni.html", servizi=servizi, provider=provider, nascosti=nascosti,
+                           STIME=logica.STIME_OFFERTE, stima=db.meta(c(), "offerte_stima") or "prudente",
+                           promemoria=spesa.promemoria_generali(c()), predefiniti=spesa.leggi_promemoria(db.meta(c(), "promemoria")) is None,
                            ultimo_giro=db.meta(c(), "ultimo_giro"), in_corso=db.giro_in_corso(),
                            registro=righe, lanciato=lanciato,
                            dispositivi=sorted(accessi.elenco(c()), key=lambda d: d["id"] != g.tok["dsp"]), questo=g.tok["dsp"], durata_accesso=accessi.DURATA_ACCESSO // 60)
@@ -1048,6 +1299,13 @@ def impostazioni_salva():
     if az == "seguito":
         sid = request.form.get("servizio", type=int)
         c().execute("UPDATE servizi SET seguito=1-seguito WHERE id=?", (sid,))
+    elif az == "offerte_stima":
+        v = request.form.get("stima")
+        if v not in logica.STIME_OFFERTE:
+            abort(400)
+        if v != (db.meta(c(), "offerte_stima") or "prudente"):
+            spesa.causa(c(), f"Impostazioni: offerte vincolate, stima {v}")
+        db.meta(c(), "offerte_stima", v)
     elif az == "aggiorna":
         # il giro notturno, adesso: in un processo a parte (dura minuti), con
         # l'uscita in un file che la pagina mostra. Il lucchetto in aggiorna.py
@@ -1096,6 +1354,173 @@ def impostazioni_salva():
         abort(400)
     c().commit()
     return redirect(url_for("impostazioni") + ("#aggiorna" if az == "aggiorna" else ""))
+
+
+# --- spesa --------------------------------------------------------------------
+def data_param(nome):
+    try:
+        return dt.date.fromisoformat(request.args.get(nome, ""))
+    except ValueError:
+        return None
+
+
+def vista_spesa(o):
+    """Intervallo e filtri: dalla richiesta, se ci sono, altrimenti gli ultimi
+    scelti (meta «spesa_vista»), altrimenti dal mese corrente ai cinque dopo."""
+    salvata = json.loads(db.meta(c(), "spesa_vista") or "{}")
+    if "dal" in request.args or "al" in request.args:
+        v = dict(dal=request.args.get("dal", ""), al=request.args.get("al", ""),
+                 servizi=[int(x) for x in request.args.getlist("servizio") if x.isdigit()],
+                 stati=[x for x in request.args.getlist("stato") if x in spesa.STATI],
+                 solo_spesa=request.args.get("solo_spesa") == "1",
+                 vista=request.args.get("vista") if request.args.get("vista") in ("tutto", "speso", "previsto") else "tutto",
+                 scenario=salvata.get("scenario"), modo=salvata.get("modo"))
+    else:
+        v = dict(salvata)
+    # «Col piano | Se non cambi niente» e «Calendario | Tabella»: si cambiano con un tocco e restano
+    if request.args.get("scenario") in ("piano", "senza"):
+        v["scenario"] = request.args["scenario"]
+    if request.args.get("modo") in ("calendario", "tabella"):
+        v["modo"] = request.args["modo"]
+    try:
+        dal, al = dt.date.fromisoformat(v.get("dal", "")), dt.date.fromisoformat(v.get("al", ""))
+    except ValueError:
+        dal = o.replace(day=1)
+        al = spesa.fine_mese(logica.piu_mesi(dal, 5))
+    limite = dt.date(o.year - 5, 1, 1), dt.date(o.year + 5, 12, 31)
+    dal, al = min(max(dal, limite[0]), limite[1]), min(max(al, limite[0]), limite[1])
+    if al < dal:
+        dal, al = al, dal
+    ultimo = spesa.fine_mese(logica.piu_mesi(dal.replace(day=1), spesa.MESI_MAX - 1))
+    troppo = al > ultimo
+    al = min(al, ultimo)
+    v = dict(v, dal=dal.isoformat(), al=al.isoformat())
+    if v != salvata:
+        db.meta(c(), "spesa_vista", json.dumps(v)); c().commit()
+    filtri = dict(servizi=set(v.get("servizi") or []), stati=set(v.get("stati") or []),
+                  solo_spesa=bool(v.get("solo_spesa")), vista=v.get("vista") or "tutto",
+                  scenario=v.get("scenario") or "piano", modo=v.get("modo") or "calendario",
+                  # per «e' cambiata»: periodo e filtri, non il modo di guardarli
+                  chiave=json.dumps({k: x for k, x in v.items() if k not in ("scenario", "modo")}, sort_keys=True))
+    return dal, al, filtri, troppo
+
+
+def cambio_spesa(r, vista):
+    """«Perche' e' cambiata»: confronta i totali con l'ultima volta che la pagina
+    li ha mostrati per lo STESSO intervallo e gli stessi filtri, e se sono diversi
+    registra il cambiamento con le cause annotate nel frattempo. L'ultimo
+    cambiamento resta in pagina finche' non ne arriva un altro."""
+    adesso = dt.datetime.now().isoformat(timespec="seconds")
+    ultima_causa = c().execute("SELECT COALESCE(MAX(id), 0) FROM cause").fetchone()[0]
+    ora = dict(vista=vista, piano=r["tot_piano"], senza=r["tot_senza"], speso=r["tot_speso"], quando=adesso, causa=ultima_causa)
+    prima = json.loads(db.meta(c(), "spesa_ultima") or "null")
+    cambio = json.loads(db.meta(c(), "spesa_cambio") or "null")
+    if prima and prima["vista"] == vista and (prima["piano"], prima["senza"], prima["speso"]) != (ora["piano"], ora["senza"], ora["speso"]):
+        cause = [dict(quando=x["quando"], testo=x["testo"]) for x in
+                 c().execute("SELECT * FROM cause WHERE id > ? ORDER BY id", (prima.get("causa", 0),))]
+        delta = lambda k: round(ora[k] - prima[k], 2) if ora[k] is not None and prima[k] is not None else None
+        cambio = dict(quando=adesso, da=prima["quando"], cause=cause[-12:], altre=max(0, len(cause) - 12),
+                      piano=delta("piano"), senza=delta("senza"), speso=delta("speso"), vista=vista)
+        db.meta(c(), "spesa_cambio", json.dumps(cambio))
+    db.meta(c(), "spesa_ultima", json.dumps(ora)); c().commit()
+    return cambio if cambio and cambio.get("vista") == vista else None
+
+
+@app.route("/spesa")
+def spesa_pagina():
+    o = oggi()
+    logica.scadenze(c(), o); c().commit()
+    p = logica.piano_attuale(c(), o)
+    dal, al, filtri, troppo = vista_spesa(o)
+    r = spesa.calcola(c(), o, dal, al, p, filtri)
+    # un mese toccato: le barre si allargano sui suoi giorni; senza, tutto il periodo
+    mese = data_param("mese")
+    zoom = bool(mese and any(m["mese"] == mese.replace(day=1) for m in r["mesi"]))
+    if zoom:
+        mese = mese.replace(day=1)
+    else:
+        mese = next((m["mese"] for m in r["mesi"] if m["corrente"]), r["mesi"][0]["mese"] if r["mesi"] else None)
+    scen = filtri["scenario"]
+    if r["mesi"]:
+        da, a = (max(mese, r["dal"]), min(spesa.fine_mese(mese), r["al"])) if zoom else (r["mesi"][0]["mese"] if filtri["vista"] != "previsto" else max(r["dal"], r["mesi"][0]["mese"]), r["al"])
+        da = max(da, r["dal"])
+        if filtri["vista"] == "speso":
+            a = min(a, o)
+        elif filtri["vista"] == "previsto" and not zoom:
+            da = max(da, o)
+        lin = spesa.linea(r, scen, da, a)
+    else:
+        lin = spesa.linea(r, scen, o, o - dt.timedelta(days=1))
+    giorni = spesa.giorni_del_mese(c(), o, mese, r, p, scen) if mese else []
+    servizi = c().execute("SELECT * FROM servizi ORDER BY seguito DESC, ordine, nome").fetchall()
+    return render_template("spesa.html", r=r, p=p, filtri=filtri, troppo=troppo, servizi=servizi, mese=mese, giorni=giorni,
+                           lin=lin, zoom=zoom, scen=scen,
+                           cambio=cambio_spesa(r, filtri["chiave"]), da_confermare=spesa.da_confermare(c()), STATI=spesa.STATI,
+                           MESI=spesa.MESI, ultimo_giro=db.meta(c(), "ultimo_giro"), adesso=dt.datetime.now(),
+                           parametri=request.query_string.decode())
+
+
+@app.route("/spesa/addebito/<int:aid>", methods=["POST"])
+def spesa_addebito(aid):
+    """Risposta a «L'hai fatto?»: «pagato» lo conferma; «annullato» lo toglie dai
+    conti e porta ad Abbonamenti, da correggere (era disdetto o in pausa)."""
+    a = c().execute("SELECT * FROM addebiti WHERE id=? AND evitabile IS NOT NULL", (aid,)).fetchone()
+    esito = request.form.get("esito")
+    if not a or esito not in ("pagato", "annullato"):
+        abort(400)
+    c().execute("UPDATE addebiti SET esito=? WHERE id=?", (esito, aid))
+    nome = c().execute("SELECT nome FROM servizi WHERE id=?", (a["servizio_id"],)).fetchone()[0]
+    spesa.causa(c(), f"{nome}: addebito del {logica.gm(a['giorno'])} " + ("confermato" if esito == "pagato" else "tolto, non c'è stato"))
+    c().commit()
+    log(f"addebito {aid}: {esito} da {g.tok['sub']}")
+    if esito == "annullato":
+        return redirect(url_for("abbonamenti", correggi=a["servizio_id"]) + f"#s{a['servizio_id']}")
+    return torna_a(url_for("spesa_pagina"))
+
+
+def promemoria_dal_modulo():
+    """[(giorni, calendario, ntfy)] dalle righe del modulo: giorni_N, cal_N, ntfy_N,
+    togli_N; una riga nuova con giorni_nuovo. Giorni ripetuti: vale l'ultima."""
+    righe = {}
+    chiavi = [k[len("giorni_"):] for k in request.form if k.startswith("giorni_")]
+    for k in chiavi:
+        v = request.form.get(f"giorni_{k}", "").strip()
+        if not v or request.form.get(f"togli_{k}"):
+            continue
+        if not v.isdigit() or not 0 <= int(v) <= spesa.GIORNI_PROMEMORIA_MAX:
+            abort(400)
+        righe[int(v)] = (int(v), bool(request.form.get(f"cal_{k}")), bool(request.form.get(f"ntfy_{k}")))
+    return sorted(righe.values(), reverse=True)
+
+
+@app.route("/impostazioni/promemoria", methods=["POST"])
+def promemoria_salva():
+    if request.form.get("predefiniti"):
+        c().execute("DELETE FROM meta WHERE chiave='promemoria'")
+    else:
+        db.meta(c(), "promemoria", json.dumps(promemoria_dal_modulo()))
+    c().commit()
+    log(f"promemoria generali da {g.tok['sub']}")
+    aggiorna_calendario()
+    return redirect(url_for("impostazioni") + "#promemoria")
+
+
+@app.route("/abbonamenti/<int:sid>/promemoria", methods=["POST"])
+def promemoria_servizio(sid):
+    if not c().execute("SELECT 1 FROM servizi WHERE id=?", (sid,)).fetchone():
+        abort(404)
+    v = None if request.form.get("come_generali") else json.dumps(promemoria_dal_modulo())
+    c().execute("UPDATE servizi SET promemoria=? WHERE id=?", (v, sid)); c().commit()
+    log(f"promemoria del servizio {sid} da {g.tok['sub']}")
+    aggiorna_calendario()
+    return redirect(url_for("abbonamenti") + f"#s{sid}")
+
+
+def aggiorna_calendario():
+    try:
+        calendario.aggiorna(c(), oggi())         # gli allarmi nuovi subito sul calendario
+    except Exception as e:
+        log(f"calendario: {e}")                  # l'esito e' in meta e si vede in /piano
 
 
 # --- importazione da JustWatch ------------------------------------------------

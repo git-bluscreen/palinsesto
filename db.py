@@ -88,7 +88,22 @@ CREATE TABLE IF NOT EXISTS servizi (
   pausa_fino TEXT,       -- in pausa fino a (stato resta 'attivo': quel giorno riparte e addebita)
   pausa_proroghe INTEGER, -- proroghe della pausa ancora possibili, se il servizio le concede
   pausa_dal TEXT,        -- la pausa comincia al rinnovo, non quando la chiedi: fino ad allora si guarda
-  pausa_durate TEXT      -- durate di pausa che il servizio concede, in giorni ('30,60,90'); vuoto = niente pausa
+  pausa_durate TEXT,     -- durate di pausa che il servizio concede, in giorni ('30,60,90'); vuoto = niente pausa
+  promemoria TEXT,
+  prezzo_offerta REAL,   -- prezzo scontato degli addebiti fino a `offerta_fino` compreso
+  offerta_fino TEXT,     -- giorno dell'ultimo addebito a prezzo scontato; poi il prezzo pieno
+  offerta_vincolo INTEGER DEFAULT 0,  -- 1 = non si disdice prima: i mesi dell'offerta sono gia' spesi
+  livello_di INTEGER,    -- livello alternativo di un altro servizio, di cui usa i provider (mai pagati insieme)
+  solo_tipo TEXT,        -- 'tv' / 'movie': di cio' che c'e' sui suoi provider copre solo quel tipo
+  nel_piano INTEGER DEFAULT 1         -- 0 = solo Abbonamenti e Spesa: il piano non lo considera
+);
+
+-- il livello che basta per un titolo, scelto a mano, dove un servizio ha piu'
+-- livelli (un pass solo serie e uno con i film): vince sulla regola per tipo
+CREATE TABLE IF NOT EXISTS pass_titoli (
+  titolo_id TEXT PRIMARY KEY REFERENCES titoli(id) ON DELETE CASCADE,
+  servizio_id INTEGER NOT NULL REFERENCES servizi(id) ON DELETE CASCADE,
+  quando TEXT
 );
 
 CREATE TABLE IF NOT EXISTS provider (
@@ -129,6 +144,16 @@ CREATE TABLE IF NOT EXISTS episodi (
   stagione INTEGER, numero INTEGER,
   nome TEXT, uscita TEXT, durata INTEGER,
   PRIMARY KEY (titolo_id, stagione, numero)
+);
+
+-- stagioni uscite altrove ma non ancora in Italia, segnate a mano (TMDB da' le
+-- date americane e la disponibilita' per serie, non per stagione). `dal` e' il
+-- giorno d'arrivo, se lo si conosce: da quel giorno la stagione vale uscita;
+-- NULL = fuori finche' non si toglie il segno.
+CREATE TABLE IF NOT EXISTS stagioni_italia (
+  titolo_id TEXT REFERENCES titoli(id) ON DELETE CASCADE,
+  numero INTEGER, dal TEXT,
+  PRIMARY KEY (titolo_id, numero)
 );
 
 -- episodi segnati visti uno per uno; `fonte` dice chi l'ha segnato:
@@ -265,6 +290,48 @@ CREATE TABLE IF NOT EXISTS rinnovi (
   usato INTEGER
 );
 CREATE INDEX IF NOT EXISTS rinnovi_dispositivo ON rinnovi(dispositivo);
+
+-- Spesa (16/11/2026): lo storico comincia il giorno in cui arriva questa versione
+-- (meta «storico_dal»); prima non si ricostruisce, perche' non si inventa.
+CREATE TABLE IF NOT EXISTS addebiti (
+  id INTEGER PRIMARY KEY,
+  servizio_id INTEGER NOT NULL REFERENCES servizi(id) ON DELETE CASCADE,
+  giorno TEXT NOT NULL,
+  importo REAL,                 -- il prezzo segnato quel giorno; NULL se non c'era
+  origine TEXT NOT NULL,        -- rinnovo, ripartenza (fine pausa), attivazione, ripresa, residuo (disdetto, prima della fine)
+  evitabile TEXT,               -- l'azione del piano che non e' stata fatta; NULL = addebito previsto
+  esito TEXT CHECK (esito IN ('pagato', 'annullato')),   -- risposta a «L'hai fatto?»; annullato = non c'e' stato
+  registrato TEXT NOT NULL,
+  UNIQUE (servizio_id, giorno)
+);
+CREATE TABLE IF NOT EXISTS stati_servizi (       -- come stava ogni servizio, dal giorno in cui e' cambiato
+  servizio_id INTEGER NOT NULL REFERENCES servizi(id) ON DELETE CASCADE,
+  dal TEXT NOT NULL,
+  stato TEXT NOT NULL CHECK (stato IN ('attivo', 'pausa', 'disdetto', 'no')),
+  PRIMARY KEY (servizio_id, dal)
+);
+CREATE TABLE IF NOT EXISTS azioni_attese (       -- disdici / pausa / proroga che il piano chiede, con la scadenza
+  servizio_id INTEGER PRIMARY KEY REFERENCES servizi(id) ON DELETE CASCADE,
+  tipo TEXT NOT NULL,
+  entro TEXT NOT NULL,          -- il giorno dell'addebito che l'azione evita
+  testo TEXT NOT NULL,
+  calcolata TEXT NOT NULL       -- da quando il piano la chiede
+);
+-- offerte che si potrebbero attivare (inserite a mano): il piano dice se il vincolo conviene
+CREATE TABLE IF NOT EXISTS offerte_disponibili (
+  id INTEGER PRIMARY KEY,
+  servizio_id INTEGER NOT NULL REFERENCES servizi(id) ON DELETE CASCADE,
+  prezzo REAL NOT NULL,         -- al mese, per tutta la durata del vincolo
+  mesi INTEGER NOT NULL CHECK (mesi BETWEEN 1 AND 36),
+  attivabile_fino TEXT,         -- ultimo giorno per attivarla; NULL = non si sa
+  note TEXT,
+  creata TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cause (               -- perche' la previsione puo' essere cambiata
+  id INTEGER PRIMARY KEY,
+  quando TEXT NOT NULL,
+  testo TEXT NOT NULL
+);
 """
 
 
@@ -346,11 +413,62 @@ def migra(c):
         c.execute("UPDATE servizi SET pausa_durate='30x3' WHERE nome='Netflix' AND pausa_durate='30,60,90'")
         meta(c, "migrato_pausa_passi", 1)
         c.commit()
+    if "promemoria" not in {r[1] for r in c.execute("PRAGMA table_info(servizi)")}:
+        # 16/11: promemoria di disdetta/pausa propri del servizio (JSON come meta «promemoria»); NULL = quelli generali
+        c.execute("ALTER TABLE servizi ADD COLUMN promemoria TEXT")
+        c.commit()
+    serv = {r[1] for r in c.execute("PRAGMA table_info(servizi)")}
+    for col, tipo in (("prezzo_offerta", "REAL"), ("offerta_fino", "TEXT"), ("offerta_vincolo", "INTEGER DEFAULT 0"),
+                      ("livello_di", "INTEGER"), ("solo_tipo", "TEXT"), ("nel_piano", "INTEGER DEFAULT 1")):
+        if col not in serv:
+            c.execute(f"ALTER TABLE servizi ADD COLUMN {col} {tipo}")
+    c.commit()
+    migra_pass_now(c)
+    if not meta(c, "storico_dal"):
+        meta(c, "storico_dal", c.execute("SELECT date('now', 'localtime')").fetchone()[0])
+        c.commit()
     if not meta(c, "lista_da_vedere"):
         r = c.execute("SELECT id FROM liste WHERE nome='Da vedere'").fetchone() or \
             c.execute("SELECT id FROM liste ORDER BY ordine, id LIMIT 1").fetchone()
         if r:
             meta(c, "lista_da_vedere", r[0]); c.commit()
+
+
+# NOW vende i pass separati: serie (Entertainment) oppure film e serie (Cinema
+# + Entertainment, Cinema da solo non c'e'), e Sport. TMDB ne conosce uno solo.
+NOW_PASS = ("NOW Entertainment", "NOW Cinema+Entertainment", "NOW Sport")
+
+
+def migra_pass_now(c):
+    """Una volta sola: il servizio «NOW» diventa «NOW Entertainment» (tiene id,
+    stato, prezzo, storico e provider, e copre solo le serie); nascono
+    «NOW Cinema+Entertainment», livello alternativo sugli stessi provider, e
+    «NOW Sport», solo per la spesa. Tutto in una transazione: a meta' non resta."""
+    if meta(c, "now_pass"):
+        return
+    c.commit()
+    c.execute("BEGIN IMMEDIATE")            # due processi all'avvio: migra uno solo
+    try:
+        if meta(c, "now_pass"):
+            c.rollback(); return
+        # il servizio dei provider di NOW (39 su TMDB), anche se rinominato; altrimenti per nome
+        r = c.execute("""SELECT s.* FROM servizi s JOIN provider p ON p.servizio_id=s.id WHERE p.id=39
+                         AND s.livello_di IS NULL AND s.solo_tipo IS NULL""").fetchone() or \
+            c.execute("SELECT * FROM servizi WHERE nome='NOW'").fetchone()
+        nomi = {x[0] for x in c.execute("SELECT nome FROM servizi")}
+        if r and not nomi & set(NOW_PASS):
+            ent, cin, sport = NOW_PASS
+            c.execute("UPDATE servizi SET nome=?, solo_tipo='tv' WHERE id=?", (ent, r["id"]))
+            c.execute("INSERT INTO servizi (nome, logo, ordine, seguito, livello_di) VALUES (?,?,?,?,?)",
+                      (cin, r["logo"], r["ordine"], r["seguito"], r["id"]))
+            c.execute("INSERT INTO servizi (nome, logo, ordine, seguito, nel_piano) VALUES (?,?,?,1,0)",
+                      (sport, r["logo"], r["ordine"]))
+            meta(c, "avviso_pass", 1)
+        meta(c, "now_pass", 1)              # anche senza servizi: un'installazione nuova li crea gia' divisi
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
 
 
 def meta(c, chiave, valore=None):
@@ -359,6 +477,13 @@ def meta(c, chiave, valore=None):
         return r[0] if r else None
     c.execute("INSERT INTO meta VALUES (?,?) ON CONFLICT(chiave) DO UPDATE SET valore=excluded.valore",
               (chiave, str(valore)))
+
+
+def non_in_italia(c, titolo_id, oggi):
+    """{stagione: giorno d'arrivo o None} delle stagioni segnate «non ancora in
+    Italia» il cui arrivo non e' ancora passato. `oggi` in formato ISO."""
+    return {r[0]: r[1] for r in c.execute("SELECT numero, dal FROM stagioni_italia WHERE titolo_id=?", (titolo_id,))
+            if not r[1] or r[1] > oggi}
 
 
 def viste(riga):

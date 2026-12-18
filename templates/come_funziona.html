@@ -19,6 +19,7 @@
     <li>se poi esce una <b>stagione nuova</b>, la serie ci rientra da sola. Un titolo che hai tolto <b>tu</b> a mano invece non rientra.</li>
   </ul>
   <p>Per le serie segni le stagioni o i singoli episodi. Una stagione conta come «da vedere» solo quando è <b>completa</b>: finché escono gli episodi è «in corso», e il piano la aspetta.</p>
+  <p>Le date delle stagioni sono quelle <b>americane</b> (TMDB non sa quando una stagione arriva in Italia). Se una stagione è uscita altrove ma qui non c'è ancora, nella scheda apri «Non ancora in Italia?» e segnala, con il giorno d'arrivo se lo sai: fino a quel giorno resta fuori da «Da vedere», dal piano e da «In arrivo»; arrivata la data rientra da sola. Senza data resta fuori finché non togli il segno.</p>
 </section>
 
 <section id="dove">
@@ -56,7 +57,7 @@
   </ul>
   <p><b>Quando il piano cambia</b> (hai aggiunto titoli, o di notte sono arrivate date nuove) e cambiano i mesi da pagare, in cima al piano e alla pagina iniziale compare un avviso: cosa cambia, e quanto costa ciascun titolo nuovo. Di notte arriva anche una notifica. Un titolo che costa puoi <b>rimandarlo</b>: «solo se gratis» lo fa entrare solo negli spazi dei mesi che paghi comunque (o già pagati), «non prima del…» lo considera da quella data. I rimandati sono elencati in fondo al piano e si rimettono con un tocco. «Va bene così» toglie l'avviso.</p>
   <p>In cima al piano, «<b>Cosa fare adesso</b>» traduce tutto in azioni per servizio: attiva, tieni, metti in pausa, riprendi, disdici. Quando lo hai fatto, il tasto accanto («L'ho attivato oggi», «L'ho disdetto»…) aggiorna l'abbonamento e il piano si ricalcola.</p>
-  <p class="nota">La spesa del piano è confrontata con quella di tenere attivi, per gli stessi mesi, gli abbonamenti mensili che hai oggi. Un servizio senza prezzo conta il prezzo tipico degli altri, segnalato come stima. Le date di fine segnate «stima» contano un episodio a settimana. Il piano cerca la <b>spesa più bassa</b> per vedere le stesse cose: in «<a href="{{ url_for('piano_risparmio') }}">Si può spendere meno?</a>» lo confronti con il minimo esatto.</p>
+  <p class="nota">La spesa del piano è confrontata con quella di tenere attivi, per gli stessi mesi, gli abbonamenti mensili che hai oggi. Un servizio senza prezzo conta il prezzo tipico degli altri, segnalato come stima. Le date di fine segnate «stima» contano un episodio a settimana. Il piano cerca la <b>spesa più bassa</b> per vedere le stesse cose. Mese per mese, quanto hai speso e quanto spenderai si vede in <a href="{{ url_for('spesa_pagina') }}">Spesa</a>.</p>
   <p class="nota">Disdire subito dopo aver attivato di solito lascia il servizio attivo fino alla fine del mese pagato: per questo il piano dice «disdici prima del…» la data del rinnovo, e fino ad allora si guarda.</p>
 </section>
 
@@ -71,6 +72,37 @@
   <p class="nota">Le regole delle pause cambiano da servizio a servizio e nel tempo: si scrivono in <a href="{{ url_for('abbonamenti') }}">Abbonamenti</a> («30x3»: un mese alla volta, prorogabile fino a tre volte; «14, 28, 56»: la durata si sceglie all'inizio). Quando non si sa quante proroghe restano, Palinsesto non lo inventa: lascia il campo vuoto e lo dice.</p>
 </section>
 
+<section id="pass">
+  <h2 class="sezione-titolo">Pass, offerte e vincoli</h2>
+  <p>Alcuni servizi si comprano a <b>pass</b>: NOW vende «Entertainment» (le serie) oppure «Cinema+Entertainment» (film e serie; Cinema da solo non c'è), e «Sport» a parte. TMDB e JustWatch non dicono in quale pass sta un titolo, quindi:</p>
+  <ul>
+    <li>i due pass sono <b>livelli alternativi</b> dello stesso servizio: il piano non li fa mai pagare insieme e sceglie il meno caro che basta. Solo serie da vedere: Entertainment; c'è un film: Cinema+Entertainment, che copre anche le serie;</li>
+    <li>il pass di un titolo è <b>automatico</b> (film → Cinema+Entertainment, serie → Entertainment); se è sbagliato si corregge dalla scheda del titolo, in «Dove lo trovi»;</li>
+    <li>se hai già un pass e serve l'altro, il piano dice «<b>Passa a…</b>» invece di «attiva»;</li>
+    <li>«NOW Sport» non ha titoli da programmare: è <b>solo spesa</b>, compare in Abbonamenti e in Spesa ma il piano non lo considera.</li>
+  </ul>
+  <p>Un <b>prezzo in offerta</b> si segna in Abbonamenti con il giorno dell'ultimo addebito scontato: fino a quel giorno piano e Spesa contano il prezzo scontato, dopo quello pieno. Una settimana prima del primo rinnovo a prezzo pieno arriva un avviso.</p>
+  <p>Se l'offerta è <b>vincolata</b> (per esempio 12 mesi), quei mesi si pagano comunque: il piano li conta come già spesi, propone di disdire solo per il primo rinnovo a prezzo pieno e, finché dura il vincolo, non propone di cambiare pass: un titolo che solo l'altro pass ha aspetta la fine del vincolo, con il motivo scritto. Se vuoi vederlo prima, cambia tu il pass e segnalo in Abbonamenti: il piano si adegua.</p>
+  <p><b>Offerte da valutare.</b> Un'offerta che non hai ancora (prezzo ridotto con vincolo di qualche mese) si inserisce a mano in Abbonamenti, nel riquadro del servizio. Il piano la confronta col piano di oggi: <b>col vincolo</b> paghi tutti i mesi dell'offerta, anche quelli in cui non guardi niente, e il servizio è a disposizione per tutto quel tempo; <b>senza</b> paghi solo i mesi che il piano usa, a prezzo pieno. Su un abbonamento già pagato l'offerta parte dal prossimo rinnovo. Valgono solo sui servizi mensili che il piano considera.</p>
+  <p>Il piano vede 6 mesi, un vincolo può durarne di più. Per i mesi oltre, in Impostazioni si sceglie come contare: <b>prudente</b> (predefinita: senza vincolo, oltre il piano il servizio non si usa: «conviene» solo se conviene già con quello che si sa), <b>dalle abitudini</b> (oltre il piano lo usi come finora, secondo lo storico di Spesa: con poco storico la stima è debole), <b>piano allungato</b> (il piano calcolato fino alla fine del vincolo, con le uscite note oggi). Accanto al verdetto c'è sempre la soglia: «conviene se lo usi almeno M mesi su N».</p>
+  <p>Quando la attivi, «l'ho attivata» segna il servizio con l'offerta e il vincolo; il piano si ricalcola da solo.</p>
+</section>
+
+<section id="spesa">
+  <h2 class="sezione-titolo">Spesa: speso e previsto</h2>
+  <p>In <a href="{{ url_for('spesa_pagina') }}">Abbonamenti › Spesa</a> ogni servizio ha una riga, con il tempo che scorre verso destra nel periodo che scegli (al massimo 24 mesi): <b>Calendario</b> mostra barre continue, <b>Tabella</b> gli stessi conti mese per mese. Verde = attivo, blu = in pausa, verde a righe = disdetto ma ancora utile, nessuna barra = non abbonato, grigio a righe = non registrato (o oltre la fine del piano). Fino a oggi i colori sono pieni, dopo più chiari. I pallini sono gli addebiti: pieno = pagato, con «!» = pagato ma evitabile, vuoto = previsto. Toccando un mese le barre si allargano sui giorni, e sotto c'è l'elenco giorno per giorno.</p>
+  <p>Il selettore <b>Col piano | Se non cambi niente</b> sceglie cosa mostrare dopo oggi; il riquadro «Seguendo il piano risparmi» confronta i due conti fin dove arriva il piano.</p>
+  <ul>
+    <li><b>Speso</b>: gli addebiti registrati da Palinsesto, cioè passata la data di un rinnovo, alla fine di una pausa, o quando segni un'attivazione o una ripresa. Lo storico comincia il giorno in cui è arrivata questa pagina: i mesi prima sono «non registrati», perché Palinsesto non può sapere cosa hai pagato e non lo inventa.</li>
+    <li><b>Col piano</b>: quello che paghi seguendo il piano, fin dove il piano arriva (sei periodi di {{ L.PIANO_GIORNI }} giorni).</li>
+    <li><b>Se non cambi niente</b>: ciò che è attivo si rinnova, le pause ripartono. La differenza con «col piano» è quanto risparmi seguendolo.</li>
+    <li><b>Disdetto con mesi da pagare</b> (preavviso, vincolo): se la fine che hai segnato in Abbonamenti viene dopo il prossimo rinnovo, i rinnovi prima della fine si pagano comunque, in tutti e due i conti. Non sono evitabili: la disdetta l'hai già fatta.</li>
+    <li><b>Evitabile</b>: un addebito arrivato dopo che il piano chiedeva di disdire, mettere in pausa o prolungare la pausa prima di quel giorno. Palinsesto chiede «<b>L'hai fatto?</b>» (in pagina iniziale, in Spesa e con una notifica): «Sì, ho pagato» lo conferma e lo conta in «Speso in più del piano»; «No, non c'è stato» lo toglie e ti porta in Abbonamenti a correggere lo stato.</li>
+  </ul>
+  <p>In cima c'è quando è stata calcolata e, se rispetto all'ultima volta i totali dello stesso periodo sono cambiati, <b>perché</b>: abbonamenti modificati, titoli aggiunti, visti o rimandati, date nuove dal giro notturno.</p>
+  <p class="nota">Tutto ai prezzi segnati in Abbonamenti, offerte comprese: un rincaro del servizio si vede solo quando aggiorni il prezzo lì.</p>
+</section>
+
 <section id="consigli">
   <h2 class="sezione-titolo">Consigliati, «In arrivo» e «Novità»</h2>
   <p><b>Consigliati per te:</b> per ogni tuo titolo TMDB suggerisce titoli simili; Palinsesto li somma pesandoli. Conta di più un titolo con «mi piace», poi uno visto, poi uno solo in lista; quelli segnati «non mi interessa» (o col pollice giù) tolgono punti a ciò che gli somiglia. Restano fuori i titoli già tuoi, quelli con voto sotto {{ L.CONSIGLI_VOTO_MIN }} o con meno di {{ L.CONSIGLI_VOTI_MIN }} voti, e quelli che non si vedono su un servizio seguito; chi è su un servizio a cui sei abbonato sale un po'. Accanto a ogni consiglio c'è il tuo titolo che ha pesato di più.</p>
@@ -83,9 +115,10 @@
   <p>Il giro notturno raccoglie gli eventi in un solo messaggio (se le notifiche sono configurate):</p>
   <ul>
     <li>dai titoli con <b>avvisi attivi</b>: arrivato su un servizio, non più su un servizio, stagione annunciata, iniziata, completa, serie conclusa;</li>
-    <li>dagli abbonamenti: rinnovo o fine fra {{ L.GIORNI_RINNOVO }} giorni, pausa che finisce, e un mese prima che un servizio disdetto possa cancellare la <b>cronologia</b> (se in Abbonamenti hai scritto per quanti mesi la conserva).</li>
+    <li>dalle scadenze del piano (disdici, metti in pausa, prolunga): nei giorni scelti in <a href="{{ url_for('impostazioni') }}#promemoria">Impostazioni</a> (all'inizio 7, 2 e il giorno stesso);</li>
+    <li>dagli abbonamenti: rinnovo o fine fra {{ L.GIORNI_RINNOVO }} giorni (se il piano non chiede già di disdire o mettere in pausa), pausa che finisce, un addebito evitabile da confermare, e un mese prima che un servizio disdetto possa cancellare la <b>cronologia</b> (se in Abbonamenti hai scritto per quanti mesi la conserva).</li>
   </ul>
-  <p>Gli avvisi di un titolo si accendono e spengono dalla sua scheda. Se è configurato un calendario (CalDAV, per esempio Nextcloud), le azioni del piano diventano <b>promemoria</b> con la data, aggiornati a ogni giro.</p>
+  <p>Gli avvisi di un titolo si accendono e spengono dalla sua scheda. Se è configurato un calendario (CalDAV, per esempio Nextcloud), le azioni del piano diventano <b>promemoria</b> con la data, aggiornati a ogni giro. Le scadenze (disdici, pausa, proroga) suonano nei giorni scelti in Impostazioni (all'inizio 15, 7, 2 e il giorno stesso); un servizio può avere i suoi, dal suo modulo in Abbonamenti.</p>
   <p class="nota">Un abbonamento attivo si rinnova da solo: passata la data, Palinsesto sposta il rinnovo al mese (o all'anno) dopo. Quello che fai sul sito del servizio però Palinsesto non lo vede: attivazioni, pause e disdette vanno segnate qui.</p>
 </section>
 

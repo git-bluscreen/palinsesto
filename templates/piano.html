@@ -10,7 +10,7 @@
 <h1 class="pagina-titolo">Piano dei prossimi mesi</h1>
 {% set torna = '/piano' %}{% include "_piano_cambiato.html" %}
 <p class="riepilogo">In sei mesi spendi <b>{{ p.spesa|euro }}</b> col piano{% if p.oggi_attivi > p.spesa %}, invece di {{ p.oggi_attivi|euro }} tenendo gli abbonamenti mensili di oggi: risparmi <b>{{ (p.oggi_attivi - p.spesa)|euro }}</b>{% endif %}.</p>
-<p class="rimando riquadro"><a href="{{ url_for('piano_risparmio') }}"><b>Si può spendere meno? ›</b><small>Il piano confrontato con la combinazione più economica degli stessi servizi.</small></a></p>
+<p class="rimando riquadro"><a href="{{ url_for('spesa_pagina') }}"><b>Spesa mese per mese ›</b><small>Speso e previsto, col piano o senza cambiare niente, nel periodo che scegli.</small></a></p>
 {% if p.stimati %}<p class="nota">Prezzo mancante per {{ p.stimati|join(', ') }}: conto {{ p.medio|euro }} al mese, il prezzo tipico degli altri. Inseriscilo in <a href="{{ url_for('abbonamenti') }}">Abbonamenti</a>.</p>{% endif %}
 
 <form method="post" class="riga-form ore-mese">
@@ -80,7 +80,8 @@
         <p>{{ mm.logo_servizio(v.s) }}<b>{{ v.s.nome }}</b> <span class="etichetta {{ VOCI[v.azione][1] }}">{{ VOCI[v.azione][0] }}</span>{% if v.costo %} <small class="prezzo">{{ v.costo|euro }}{% if v.stimato %} (stimato){% endif %}</small>{% endif %}</p>
         <ul class="piccola-lista">
         {% for y in v.titoli %}
-          <li><a href="{{ link(y.t.id) }}">{{ y.t.titolo }}</a> <small>{% if y.gratis %}rimandato, qui gratis · {% endif %}{{ y.cosa }}{% if y.t.tipo == 'tv' and y.pronto > o %}, completa dal {{ breve(y.pronto) }}{% if y.stimata %} (stima){% endif %}{% endif %} · {{ y.ore|ore }}{% if y.parte %} · {{ y.parte }}{% endif %}</small></li>
+          <li><a href="{{ link(y.t.id) }}">{{ y.t.titolo }}</a> <small>{% if y.gratis %}rimandato, qui gratis · {% endif %}{{ y.cosa }}{% if y.t.tipo == 'tv' and y.pronto > o %}, completa dal {{ breve(y.pronto) }}{% if y.stimata %} (stima){% endif %}{% endif %} · {{ y.ore|ore }}{% if y.parte %} · {{ y.parte }}{% endif %}</small>
+            {% if not y.gratis and v.costo > 0.005 %}<details class="rimanda-riga"><summary>Rimanda</summary>{{ mm.rimanda_titolo(y.t, csrf, domani, '/piano', x.i ~ '-' ~ loop.index ~ '-' ~ v.s.id) }}</details>{% endif %}</li>
         {% endfor %}
         </ul>
       </div>
@@ -94,6 +95,33 @@
   {% endfor %}
   </div>
 </section>
+
+{% if offerte %}
+<section id="offerte">
+  <h2 class="sezione-titolo">Offerte da valutare</h2>
+  <ul class="offerte-valutate">
+  {% for x in offerte %}{% set o = x.o %}
+    <li class="riquadro">
+      <p><b>{{ o.nome }}</b> · {{ o.prezzo|euro }} al mese per {{ o.mesi }} mesi{% if o.attivabile_fino %} · attivabile fino al {{ o.attivabile_fino|gm }}{% endif %}
+        {% if x.esito == 'conviene' %}<span class="etichetta v-attiva">conviene</span>
+        {% elif x.esito == 'no' %}<span class="etichetta v-disdici">non conviene</span>{% endif %}</p>
+      {% if x.esito in ('conviene', 'no') %}
+      <p class="nota">Col vincolo: <b>{{ x.con|euro }}</b> ({{ x.vincolo|euro }} di offerta{% if x.con > x.vincolo + 0.005 %} + {{ (x.con - x.vincolo)|euro }} per gli altri servizi{% endif %}), dal {{ x.da|gm }} al {{ x.fine|gm }}.
+        Senza: <b>{{ x.senza|euro }}</b> col piano{% if x.pieno %}, a {{ x.pieno|euro }} al mese{% if x.stimato %} (prezzo stimato: inseriscilo in Abbonamenti){% endif %}{% endif %}.
+        {% if x.esito == 'conviene' %}Risparmi {{ x.risparmio|euro }}.{% else %}Costa {{ (-x.risparmio)|euro }} in più.{% endif %}
+        {% if x.soglia %}Conviene se lo usi almeno {{ x.soglia }} mesi su {{ o.mesi }}.{% endif %}</p>
+      <p class="nota">Stima oltre il piano: {{ STIME[x.stima] }} — {{ x.nota }}. <a href="{{ url_for('impostazioni') }}#offerte">Cambia ›</a></p>
+      {% elif x.esito == 'scaduta' %}<p class="nota">Scaduta il {{ o.attivabile_fino|gm }}: non si valuta più. Toglila da <a href="{{ url_for('abbonamenti') }}#s{{ x.sid }}">Abbonamenti</a>.</p>
+      {% elif x.esito == 'vincolato' %}<p class="nota">{{ x.chi }} è vincolato fino al {{ x.fino|gm }}: si aspetta la fine, non si valuta.</p>
+      {% elif x.esito == 'pausa' %}<p class="nota">{{ x.chi }} ha una pausa fino al {{ x.fino|gm }}: per valutarla, prima riprendilo o togli la pausa.</p>
+      {% elif x.esito == 'annuale' %}<p class="nota">Il servizio è annuale: le offerte si valutano solo sui mensili.</p>
+      {% else %}<p class="nota">Il servizio non è nel piano (non seguito, o «solo spesa»): non si valuta.</p>{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+  <p class="nota">Le offerte si inseriscono in <a href="{{ url_for('abbonamenti') }}">Abbonamenti</a>, nel riquadro del servizio. Col vincolo si pagano tutti i mesi, anche quelli in cui non guardi niente.</p>
+</section>
+{% endif %}
 
 {% if p.oltre %}
 <section>

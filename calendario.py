@@ -35,17 +35,25 @@ def testo_ics(x):
     return x.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
+def scatto(giorni):
+    """Allarme `giorni` prima dell'evento, alle 9, contato dall'inizio del giorno
+    (mezzanotte): 0 = PT9H, 1 = -PT15H, 2 = -P1DT15H."""
+    if not giorni:
+        return "PT9H"
+    return "-PT15H" if giorni == 1 else f"-P{giorni - 1}DT15H"
+
+
 def ics(e):
-    """Un evento di un giorno intero; `avviso` = giorni prima, alle 9."""
+    """Un evento di un giorno intero; `avviso` = giorni prima, alle 9. Con `avvisi`
+    (le scadenze, dalle Impostazioni) un allarme per ciascuno; lista vuota = nessuno."""
     g = e["giorno"]
     righe = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Palinsesto//IT", "BEGIN:VEVENT",
              f"UID:palinsesto-{e['uid']}@{DOMINIO}",
              f"DTSTART;VALUE=DATE:{g:%Y%m%d}", f"DTEND;VALUE=DATE:{g + dt.timedelta(days=1):%Y%m%d}",
              f"SUMMARY:{testo_ics(e['titolo'])}", f"DESCRIPTION:{testo_ics(e['testo'] + chr(10) + PAGINA)}",
              f"URL:{PAGINA}", "TRANSP:TRANSPARENT",
-             "BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{testo_ics(e['titolo'])}",
-             # dall'inizio del giorno (mezzanotte): -P1DT15H = due giorni prima alle 9
-             f"TRIGGER:{'-P%dDT15H' % (e['avviso'] - 1) if e['avviso'] else 'PT9H'}", "END:VALARM",
+             *[r for g in e.get("avvisi", [e["avviso"]]) for r in
+               ("BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{testo_ics(e['titolo'])}", f"TRIGGER:{scatto(g)}", "END:VALARM")],
              "END:VEVENT", "END:VCALENDAR"]
     return "\r\n".join(righe) + "\r\n"
 
@@ -163,8 +171,9 @@ def aggiorna(c, oggi=None):
     """Ricalcola il piano come la pagina e sincronizza. None se non configurato."""
     import logica
     oggi = oggi or dt.date.today()
+    import spesa
     p = logica.piano_attuale(c, oggi)
-    return sincronizza(c, logica.promemoria(c, oggi, p))
+    return sincronizza(c, spesa.con_avvisi(c, logica.promemoria(c, oggi, p)))
 
 
 if __name__ == "__main__":

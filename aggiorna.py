@@ -24,7 +24,7 @@ import requests
 
 QUI = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(QUI))
-import calendario, cambiamenti, config, db, logica, tmdb
+import calendario, cambiamenti, config, db, logica, spesa, tmdb
 
 # Servizi predefiniti e i provider TMDB che ne fanno parte. Gli id sono quelli
 # verificati sull'elenco IT; le varianti (con pubblicita', canali) si
@@ -34,7 +34,7 @@ PREDEFINITI = [
     ("Netflix",      1, {8, 1796},            ("netflix",)),
     ("Prime Video",  2, {119, 2100},          ("amazon prime video",)),
     ("Disney+",      3, {337},                ("disney plus", "disney+")),
-    ("NOW",          4, {39},                 ("now tv", "now ")),
+    ("NOW Entertainment", 4, {39},            ("now tv", "now ")),
     ("Apple TV+",    5, {350},                ("apple tv plus", "apple tv+")),
     ("Paramount+",   6, {531, 582, 1853},     ("paramount plus", "paramount+")),
 ]
@@ -87,6 +87,13 @@ def aggiorna_provider(c, api, oggi):
                               (sid, p["provider_id"]))
             mappati = [r["nome"] for r in c.execute("SELECT nome FROM provider WHERE servizio_id=?", (sid,))]
             log(f"servizio {nome}: provider {', '.join(mappati) or 'NESSUNO -- da mappare a mano'}")
+            if nome == db.NOW_PASS[0]:
+                # i pass di NOW: serie / film e serie sugli stessi provider, Sport solo per la spesa
+                c.execute("UPDATE servizi SET solo_tipo='tv' WHERE id=?", (sid,))
+                c.execute("INSERT INTO servizi (nome, ordine, logo, livello_di) VALUES (?,?,?,?)",
+                          (db.NOW_PASS[1], ordine, princ.get("logo_path") if princ else None, sid))
+                c.execute("INSERT INTO servizi (nome, ordine, logo, nel_piano) VALUES (?,?,?,0)",
+                          (db.NOW_PASS[2], ordine, princ.get("logo_path") if princ else None))
     db.meta(c, "provider_aggiornati", oggi.isoformat())
     log(f"provider TMDB per l'Italia: {len(visti)}")
 
@@ -203,8 +210,11 @@ def notifica(c, novita, prova):
     # con un solo titolo il tocco porta alla sua scheda, altrimenti alle novita'
     unico = {t for _, _, t in righe if t}
     click = f"{pagina}/t/{unico.pop().replace(':', '/')}" if len(unico) == 1 and not extra else f"{pagina}/novita"
-    if solo_piano:
+    chiavi = [r["chiave"] for r in c.execute("SELECT chiave FROM eventi WHERE notificare=1 AND notificato=0")]
+    if solo_piano or (chiavi and not extra and all(k.startswith("promemoria:") for k in chiavi)):
         click = f"{pagina}/piano"
+    elif chiavi and not extra and all(k.startswith(("evitabile:", "promemoria:")) for k in chiavi):
+        click = f"{pagina}/spesa"           # «L'hai fatto?» si risponde da li'
     titolo = f"Palinsesto: {len(corpo)} novità" if len(corpo) > 1 else "Palinsesto"
     msg = {"topic": cfg.get("topic", "streaming"), "title": titolo, "message": testo.strip(),
            "click": click, "tags": ["tv"], "priority": 3}
@@ -293,6 +303,11 @@ def main():
 
     aggiorna_provider(c, api, oggi); c.commit()
     nuovi = logica.scadenze(c, oggi); c.commit()
+    try:
+        spesa_prima = logica.piano_attuale(c, oggi)["spesa"]
+    except Exception as e:
+        spesa_prima = None
+        log(f"piano prima del giro: {e}")
 
     miei = [r["titolo_id"] for r in c.execute("SELECT titolo_id FROM miei")]
     errori = di_fila = 0
@@ -343,6 +358,16 @@ def main():
     except tmdb.ErroreTMDB as e:
         c.rollback()
         log(f"consigliati: {e} (restano quelli di ieri)")
+
+    try:
+        p = logica.piano_attuale(c, oggi)
+        if spesa_prima is not None and abs(p["spesa"] - spesa_prima) >= 0.005:
+            spesa.causa(c, f"Giro notturno: date o disponibilità nuove, il piano passa da {spesa_prima:.2f} a {p['spesa']:.2f} €".replace(".", ","))
+        # promemoria delle scadenze su ntfy, nei giorni scelti in Impostazioni
+        nuovi += spesa.promemoria_ntfy(c, oggi, logica.promemoria(c, oggi, p)); c.commit()
+    except Exception as e:          # come il calendario: non ferma gli altri avvisi
+        c.rollback()
+        log(f"promemoria: {e}")
 
     try:
         esito = calendario.aggiorna(c, oggi) if not o.prova else None

@@ -53,7 +53,7 @@ def stato(c, oggi, p):
             segna_visto(c, p)                     # cambiato qualcosa che non costa: si aggiorna in silenzio
         return None
     serv = p["servizi"]
-    prezzo = lambda sid: logica.prezzo_mese(serv[sid], p["medio"])[0]
+    prezzo = lambda sid, d: logica.prezzo_mese(serv[sid], p["medio"], logica.data(d))[0]
     inizio = {q["inizio"].isoformat(): q["inizio"] for q in p["periodi"]}
     nomi = lambda xs: [dict(s=serv[sid], dal=inizio[d]) for sid, d in sorted(xs, key=lambda y: (y[1], serv[y[0]]["nome"]))]
     titoli = {y["t"]["id"]: y["t"] for q in p["periodi"] for x in q["voci"] for y in x["titoli"]}
@@ -62,7 +62,7 @@ def stato(c, oggi, p):
         senza = logica.piano_attuale(c, oggi, senza={tid})
         nuovi.append(dict(t=titoli[tid], costo=round(p["spesa"] - senza["spesa"], 2)))
     return dict(chiave=hashlib.sha256(repr(sorted(a)).encode()).hexdigest()[:16], piu=nomi(a - b), meno=nomi(b - a),
-                delta=round(sum(prezzo(s) for s, _ in a - b) - sum(prezzo(s) for s, _ in b - a), 2), nuovi=nuovi)
+                delta=round(sum(prezzo(s, d) for s, d in a - b) - sum(prezzo(s, d) for s, d in b - a), 2), nuovi=nuovi)
 
 
 def testo(cam):

@@ -38,7 +38,10 @@
       {% if not m %}{{ bottone('nascondi', nascosto, '✕ Non ti interessa', 'Non mi interessa') }}{% endif %}
       </div>
       {% if m and m.rimanda %}<form method="post" action="{{ url_for('rimanda') }}" class="nota rimandato"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="titolo" value="{{ t.id }}"><input type="hidden" name="modo" value="no"><input type="hidden" name="torna" value="{{ request.path }}">
-        Rimandato nel piano: {{ 'solo se gratis, nei mesi già pagati' if m.rimanda == 'gratis' else 'non prima del ' ~ (m.rimanda|gm) }} · <button class="collegamento">rimettilo</button></form>{% endif %}
+        Rimandato nel piano: {{ 'solo se gratis, nei mesi già pagati' if m.rimanda == 'gratis' else 'non prima del ' ~ (m.rimanda|gm) }} · <button class="collegamento">rimettilo</button></form>
+      {% elif m and not m.visto and not tutte_viste %}<details class="rimanda-scheda"><summary>Rimanda nel piano</summary>
+        <p class="nota">Non ti va adesso? «Solo se gratis»: lo guardi solo nei mesi che paghi comunque. «Non prima del…»: il piano non lo mette prima di quel giorno.</p>
+        {{ mm.rimanda_titolo(t, csrf, domani, request.path, 'scheda') }}</details>{% endif %}
       {% if nascosto %}<p class="nota">Non compare fra i consigliati né fra gli arrivi, e i titoli simili scendono. Ripremi per rimetterlo in gioco, o aggiungilo a una lista.</p>
       {% elif not m %}<p class="nota">Non è ancora fra i tuoi titoli: aggiungilo a una lista per ricevere gli avvisi.</p>{% endif %}
     </div>
@@ -74,6 +77,18 @@
       </li>
     {% endfor %}
     </ul>
+    {% if pass_titolo %}{% set lv = pass_titolo %}
+    <div class="pass-titolo riquadro">
+      <p>Su {{ lv.leggero.nome.split(' ')[0] }} basta <b>{{ lv.basta.nome }}</b>
+        <small>{% if lv.scelto %}scelto da te{% else %}automatico: {{ 'è una serie' if t.tipo == 'tv' else 'è un film' }}{% endif %}</small></p>
+      {% for s in [lv.leggero] + lv.pieni if s.id != lv.basta.id %}
+      <form method="post" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="pass"><input type="hidden" name="servizio" value="{{ s.id }}">
+        <button class="collegamento">{{ 'serve' if s.id != lv.leggero.id else 'basta' }} {{ s.nome }}</button></form>
+      {% endfor %}
+      {% if lv.scelto %}<form method="post" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="pass"><input type="hidden" name="servizio" value="">
+        <button class="collegamento tenue-link">torna all'automatico</button></form>{% endif %}
+    </div>
+    {% endif %}
     <p class="nota">I servizi vengono da TMDB, che li prende da JustWatch, e a volte sbagliano. Se un titolo non c'è davvero, «non c'è davvero» lo toglie da quel servizio finché la fonte si corregge.</p>
     {% else %}
     <p class="vuoto">In Italia non risulta su nessun servizio di streaming, né a noleggio.</p>
@@ -89,7 +104,7 @@
     {% for s in stagioni %}
       {% set r = riep.get(s.numero, {}) %}
       {% set eps = episodi.get(s.numero, []) %}
-      <li id="s{{ s.numero }}" class="{{ 'vista' if r.vista }}{{ ' futura' if not s.uscita or s.uscita > o }}">
+      <li id="s{{ s.numero }}" class="{{ 'vista' if r.vista }}{{ ' futura' if not s.uscita or s.uscita > o or s.numero in fuori }}">
         <div class="stagione-testa">
           <form method="post" class="in-riga">
             <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="stagione"><input type="hidden" name="n" value="{{ s.numero }}">
@@ -97,7 +112,8 @@
           </form>
           {% set dati %}<b>{{ s.nome or ('Stagione ' ~ s.numero) }}</b>
             <small>{% if r.noti %}{{ r.visti }}/{{ r.totale }} visti · {% elif s.episodi %}{{ s.episodi }} episodi · {% endif %}
-            {% if not s.uscita %}data non annunciata
+            {% if s.numero in fuori %}non ancora in Italia{% if fuori[s.numero] %}, arriva il {{ fuori[s.numero]|gm }} ({{ fuori[s.numero]|fra }}){% endif %}{% if s.uscita %} · negli USA {{ 'dal' if s.uscita <= o else 'il' }} {{ s.uscita|gm }}{% endif %}
+            {% elif not s.uscita %}data non annunciata
             {% elif s.uscita > o %}esce il {{ s.uscita|gm }} ({{ s.uscita|fra }})
             {% elif s.fine and s.fine > o %}in corso, finisce il {{ s.fine|gm }}
             {% else %}uscita il {{ s.uscita|gm }}{% if s.fine and s.fine != s.uscita %}, completa dal {{ s.fine|gm }}{% endif %}{% endif %}</small>{% endset %}
@@ -122,6 +138,19 @@
           <span class="stagione-nome">{{ dati }}</span>
           {% endif %}
         </div>
+        {% if s.numero > 0 %}
+        {% if s.numero in italia %}
+        <form method="post" class="nota italia-segno"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="italia"><input type="hidden" name="n" value="{{ s.numero }}"><input type="hidden" name="modo" value="togli">
+          {% if s.numero in fuori %}Segnata «non ancora in Italia»{% else %}In Italia dal {{ italia[s.numero]|gm }}{% endif %} · <button class="collegamento">togli il segno</button></form>
+        {% elif not r.vista %}
+        <details class="italia-scheda"><summary>Non ancora in Italia?</summary>
+          <form method="post" class="piano-rimanda"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="italia"><input type="hidden" name="n" value="{{ s.numero }}"><input type="hidden" name="modo" value="segna">
+            <label for="italia-{{ s.numero }}">Arriva il (se lo sai)</label>
+            <input type="date" id="italia-{{ s.numero }}" name="dal" min="{{ domani }}">
+            <button class="tenue">Segna non ancora in Italia</button></form>
+        </details>
+        {% endif %}
+        {% endif %}
       </li>
     {% endfor %}
     </ul>

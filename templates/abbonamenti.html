@@ -3,12 +3,19 @@
 {% block titolo %}Abbonamenti · Palinsesto{% endblock %}
 {% block corpo %}
 <h1 class="pagina-titolo">Abbonamenti</h1>
+{{ mm.linguette('servizi') }}
 <p class="rimando riquadro"><a href="{{ url_for('piano') }}"><b>Piano dei prossimi mesi ›</b><small>Quale servizio attivare e quando, per vedere tutto pagando meno mesi.</small></a></p>
+{% if avviso_pass %}
+<div class="allarme riquadro avviso-pass">
+  <p><b>NOW è diviso nei suoi pass.</b> «NOW Entertainment» (le serie) tiene lo stato, il prezzo e lo storico di prima; «NOW Cinema+Entertainment» (film e serie) e «NOW Sport» sono nuovi, non abbonati. Controlla quale pass hai e il prezzo di Cinema+Entertainment, se lo conosci.</p>
+  <form method="post" action="{{ url_for('avviso_pass') }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="collegamento">Fatto, non mostrarlo più</button></form>
+</div>
+{% endif %}
 <p class="riepilogo">Spesa attuale: <b>{{ mensile|euro }}</b> al mese{% if mensile %} ({{ (mensile * 12)|euro }} all'anno){% endif %}.</p>
 
 {% for s in servizi %}
 {% set x = consigli.get(s.id) %}
-<details class="abbonamento riquadro" id="s{{ s.id }}" {% if loop.first or (x and x.verdetto in ('attiva', 'disdici', 'pausa')) or (x and x.rischio_vicino) %}open{% endif %}>
+<details class="abbonamento riquadro" id="s{{ s.id }}" {% if correggi == s.id or loop.first or (x and x.verdetto in ('attiva', 'disdici', 'pausa')) or (x and x.rischio_vicino) %}open{% endif %}>
   <summary>
     {{ mm.logo_servizio(s) }}
     <span class="abb-testa">
@@ -19,13 +26,17 @@
         {% elif s.stato == 'attivo' %}Attivo{% if s.rinnovo %} · rinnovo {{ s.rinnovo|gm }} ({{ s.rinnovo|fra }}){% endif %}
         {% elif s.stato == 'disdetto' %}Disdetto{% if s.fine %} · {{ 'finisce' if s.fine >= o.isoformat() else 'finito' }} il {{ s.fine|gm }}{% endif %}
         {% else %}Non abbonato{% endif %}
-        {% if s.prezzo %} · {{ s.prezzo|euro }}/{{ s.ciclo }}{% endif %}
+        {% if s.prezzo_offerta is not none and s.offerta_fino and s.offerta_fino >= o.isoformat() %} · {{ s.prezzo_offerta|euro }} fino al {{ s.offerta_fino|gm }}, poi {{ s.prezzo|euro if s.prezzo else 'prezzo pieno da inserire' }}/{{ s.ciclo }}{% if s.offerta_vincolo %} · vincolato{% endif %}
+        {% elif s.prezzo %} · {{ s.prezzo|euro }}/{{ s.ciclo }}{% endif %}
+        {% if s.livello_di %} · pass alternativo a {{ nomi.get(s.livello_di) }}{% endif %}
+        {% if not s.nel_piano %} · solo spesa{% endif %}
         {% if not s.seguito %} · non seguito{% endif %}
       </small>
     </span>
     {% if x %}<span class="etichetta v-{{ x.verdetto }}">{{ mm.ETICHETTE[x.verdetto] }}</span>{% endif %}
   </summary>
 
+  {% if correggi == s.id %}<p class="allarme correggi">Hai detto che l'addebito non c'è stato: segna qui sotto come sta davvero {{ s.nome }} (disdetto, in pausa, data del prossimo rinnovo) e salva.</p>{% endif %}
   {% if x %}
   <div class="verdetto">
     <p>{{ x.testo }}{% if x.dal_piano %} · <a href="{{ url_for('piano') }}">dal piano ›</a>{% endif %} · <a href="{{ url_for('servizio', sid=s.id) }}">pagina di {{ s.nome }} ›</a></p>
@@ -46,6 +57,9 @@
       {% endfor %}
     </fieldset>
     <label>Prezzo (€)<input name="prezzo" inputmode="decimal" value="{{ ('%.2f'|format(s.prezzo)).replace('.', ',') if s.prezzo }}" placeholder="es. 9,99"></label>
+    <label>Prezzo in offerta (€)<input name="prezzo_offerta" inputmode="decimal" value="{{ ('%.2f'|format(s.prezzo_offerta)).replace('.', ',') if s.prezzo_offerta is not none }}" placeholder="vuoto = nessuna offerta"><small>Il prezzo scontato. Il «Prezzo» sopra resta quello pieno, che torna dopo.</small></label>
+    <label>Offerta fino al<input type="date" name="offerta_fino" value="{{ s.offerta_fino or '' }}"><small>Il giorno dell'ultimo addebito scontato (obbligatorio con l'offerta). Dal rinnovo dopo, prezzo pieno.</small></label>
+    <label class="largo casella-vincolo"><input type="checkbox" name="offerta_vincolo" value="1" {% if s.offerta_vincolo %}checked{% endif %}> Vincolato fino a quella data<small>Non si può disdire prima: il piano conta quei mesi come già spesi e non propone di disdire né di cambiare pass prima della fine.</small></label>
     <label>Ciclo<select name="ciclo"><option value="mese" {% if s.ciclo == 'mese' %}selected{% endif %}>Mensile</option><option value="anno" {% if s.ciclo == 'anno' %}selected{% endif %}>Annuale</option></select></label>
     <label>Prossimo rinnovo<input type="date" name="rinnovo" value="{{ s.rinnovo or '' }}"></label>
     <label>Fine (se disdetto)<input type="date" name="fine" value="{{ s.fine or '' }}"><small>Vuota: il giorno prima del rinnovo.</small></label>
@@ -58,7 +72,47 @@
     <label class="largo">Note<input name="note" value="{{ s.note or '' }}" maxlength="300"></label>
     <button class="primario">Salva</button>
   </form>
+  {% set offs = offerte_disp.get(s.id, []) %}{% set valutabile = s.ciclo == 'mese' and s.nel_piano and s.seguito %}
+  {% if valutabile or offs %}
+  <details class="offerte-servizio" id="offerte{{ s.id }}" {% if offs %}open{% endif %}>
+    <summary>Offerte da valutare{% if offs %} · {{ offs|length }}{% endif %}</summary>
+    {% for of in offs %}
+    <div class="offerta-riga">
+      <span>{{ of.prezzo|euro }} al mese per {{ of.mesi }} mesi{% if of.attivabile_fino %} · fino al {{ of.attivabile_fino|gm }}{% endif %}{% if of.note %} · {{ of.note }}{% endif %}</span>
+      {% set da = inizio_offerta(s) %}
+      {% if valutabile and not non_attivabile(s) and not (of.attivabile_fino and of.attivabile_fino < o.isoformat()) %}
+      <form method="post" action="{{ url_for('offerte_servizio', sid=s.id) }}" class="in-riga conferma" data-conferma="Segno {{ s.nome }} con l'offerta a {{ of.prezzo|euro }} per {{ of.mesi }} mesi, vincolata{% if da != o %}, dal rinnovo del {{ da.strftime('%d/%m/%Y') }}{% else %}, attivato oggi (addebito di oggi registrato){% endif %}?"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="attivata"><input type="hidden" name="offerta" value="{{ of.id }}">
+        <button class="collegamento">l'ho attivata</button></form>
+      {% endif %}
+      <form method="post" action="{{ url_for('offerte_servizio', sid=s.id) }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="togli"><input type="hidden" name="offerta" value="{{ of.id }}">
+        <button class="collegamento tenue-link">togli</button></form>
+    </div>
+    {% endfor %}
+    {% if valutabile %}
+    <form method="post" action="{{ url_for('offerte_servizio', sid=s.id) }}" class="form-abbonamento">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="azione" value="aggiungi">
+      <label>Prezzo al mese (€)<input name="prezzo" inputmode="decimal" required placeholder="es. 7,99"></label>
+      <label>Mesi di vincolo<input name="mesi" type="number" min="1" max="36" value="12" required></label>
+      <label>Attivabile fino al<input type="date" name="attivabile_fino"><small>Vuota: non si sa.</small></label>
+      <label class="largo">Note<input name="note" maxlength="120" placeholder="es. solo nuovi clienti"></label>
+      <button class="primario">Aggiungi l'offerta</button>
+    </form>
+    {% else %}<p class="nota">Le offerte si valutano solo sui servizi mensili che il piano considera: questa si può solo togliere.</p>{% endif %}
+    <p class="nota">Il piano dice se conviene attivarla (pagina Piano, «Offerte da valutare»). {% if s.stato == 'attivo' %}Su un abbonamento già pagato, l'offerta vale dal prossimo rinnovo.{% endif %}</p>
+  </details>
+  {% endif %}
+  {% set propri = promemoria_di(s) %}
+  <details class="promemoria-servizio">
+    <summary>Promemoria di disdetta e pausa: {% if propri is none %}come in <a href="{{ url_for('impostazioni') }}#promemoria">Impostazioni</a>{% else %}propri di {{ s.nome }}{% endif %}</summary>
+    <form method="post" action="{{ url_for('promemoria_servizio', sid=s.id) }}" class="form-promemoria">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {{ mm.tabella_promemoria(propri if propri is not none else generali) }}
+      <button class="primario">Salva quelli di {{ s.nome }}</button>
+      {% if propri is not none %}<button class="tenue" name="come_generali" value="1">Come in Impostazioni</button>{% endif %}
+    </form>
+  </details>
 </details>
 {% endfor %}
+{% if servizi|selectattr('nel_piano', 'equalto', 0)|list %}<p class="nota">I servizi «solo spesa» (come NOW Sport) compaiono qui e in Spesa, ma il piano non li considera: non ci sono titoli da programmare.</p>{% endif %}
 <p class="nota">Un abbonamento attivo si rinnova da solo: passata la data, Palinsesto sposta il rinnovo al mese (o all'anno) successivo. Gli avvisi arrivano {{ 3 }} giorni prima di un rinnovo o della fine, e un mese prima che la cronologia sia a rischio.</p>
 {% endblock %}

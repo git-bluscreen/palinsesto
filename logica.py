@@ -9,9 +9,9 @@ Regola degli eventi: un titolo visto per la prima volta fa da BASE e non
 produce nulla (`titoli.controllato` vuoto), altrimenti aggiungere una serie
 con 5 stagioni darebbe 5 «stagione uscita» in un colpo.
 """
-import calendar, collections, datetime as dt
+import calendar, collections, datetime as dt, math
 
-from db import ASSENZE_PER_CHIUDERE, riepilogo, viste, vista
+from db import ASSENZE_PER_CHIUDERE, non_in_italia, riepilogo, viste, vista
 
 ABBONAMENTO = ("flatrate", "free", "ads")      # offerte che un abbonamento copre
 OFFERTE = {"flatrate": "abbonamento", "free": "gratis", "ads": "con pubblicità",
@@ -83,14 +83,61 @@ def evento(c, chiave, tipo, testo, oggi, titolo_id=None, servizio_id=None, notif
     return cur.rowcount == 1
 
 
+def livelli(c, titolo_id, base):
+    """Dai servizi dei provider ai servizi che bastano davvero per il titolo. Un
+    servizio con piu' livelli (pass): i livelli alternativi (`livello_di`) usano
+    i provider dell'altro e ci sono sempre; un livello con `solo_tipo` c'e' solo
+    per quel tipo di titolo, salvo la scelta a mano in `pass_titoli`."""
+    tutti = set(base)
+    if not tutti:
+        return tutti
+    q = ",".join("?" * len(tutti))
+    tutti |= {r[0] for r in c.execute(f"SELECT id FROM servizi WHERE livello_di IN ({q})", tuple(base))}
+    q = ",".join("?" * len(tutti))
+    leggeri = {r[0]: r[1] for r in c.execute(f"SELECT id, solo_tipo FROM servizi WHERE solo_tipo IS NOT NULL AND id IN ({q})",
+                                             tuple(tutti))}
+    if leggeri:
+        r = c.execute("SELECT servizio_id FROM pass_titoli WHERE titolo_id=?", (titolo_id,)).fetchone()
+        scelto = r[0] if r and r[0] in tutti else None
+        tipo = titolo_id.split(":")[0]
+        for sid, st in leggeri.items():
+            if not (scelto == sid if scelto else st == tipo):
+                tutti.discard(sid)
+    return tutti
+
+
+def gruppi(serv):
+    """{servizio: id del gruppo} dei servizi a livelli alternativi (mai pagati insieme)."""
+    out = {}
+    for sid, s in serv.items():
+        if s["livello_di"]:
+            out[sid] = out[s["livello_di"]] = s["livello_di"]
+    return out
+
+
 def servizi_disponibili(c, titolo_id, grezzi=False):
     """{servizio_id: nome} dove il titolo si vede con un abbonamento, adesso."""
-    q = f"""SELECT DISTINCT s.id, s.nome FROM disponibilita d
-            JOIN provider p ON p.id = d.provider_id JOIN servizi s ON s.id = p.servizio_id
+    q = f"""SELECT DISTINCT p.servizio_id FROM disponibilita d JOIN provider p ON p.id = d.provider_id
             WHERE d.titolo_id = ? AND d.fino IS NULL AND d.offerta IN ({",".join("?" * len(ABBONAMENTO))})
-            AND s.seguito = 1""" + ("" if grezzi else """
-            AND NOT EXISTS (SELECT 1 FROM correzioni k WHERE k.titolo_id = d.titolo_id AND k.servizio_id = s.id)""")
-    return {r["id"]: r["nome"] for r in c.execute(q, (titolo_id, *ABBONAMENTO))}
+            AND p.servizio_id IS NOT NULL"""
+    ids = livelli(c, titolo_id, {r[0] for r in c.execute(q, (titolo_id, *ABBONAMENTO))})
+    if not ids:
+        return {}
+    q = f"""SELECT s.id, s.nome FROM servizi s WHERE s.id IN ({",".join("?" * len(ids))}) AND s.seguito = 1"""
+    out = {r["id"]: r["nome"] for r in c.execute(q + " ORDER BY s.ordine, s.nome", tuple(ids))}
+    if not grezzi:
+        for k in corretti(c, titolo_id):
+            out.pop(k, None)
+    return out
+
+
+def corretti(c, titolo_id):
+    """I servizi segnati «non c'e' davvero» per il titolo. Segnato sul servizio dei
+    provider vale anche per i suoi livelli alternativi (stessi provider)."""
+    k = {r[0] for r in c.execute("SELECT servizio_id FROM correzioni WHERE titolo_id=?", (titolo_id,))}
+    if k:
+        k |= {r[0] for r in c.execute(f"SELECT id FROM servizi WHERE livello_di IN ({','.join('?' * len(k))})", tuple(k))}
+    return k
 
 
 # --- schede -------------------------------------------------------------------
@@ -236,21 +283,31 @@ def salva_scheda(c, api, tipo, tmdb_id, oggi, con_stagioni=True):
 # --- consigliere --------------------------------------------------------------
 def da_vedere(c, oggi):
     """Per ogni titolo mio: cosa c'e' da vedere e cosa sta arrivando.
-    Ritorna {titolo_id: dict(pronte=[n..], in_corso=[(n, fine)], in_arrivo=[(n, uscita)])}."""
+    Ritorna {titolo_id: dict(pronte=[n..], in_corso=[(n, fine)], in_arrivo=[(n, uscita)],
+    fuori_italia=[n..])}. Una stagione segnata «non ancora in Italia» e' in arrivo
+    dal giorno d'arrivo, se noto, o in `fuori_italia`: le date di TMDB sono americane."""
     out = {}
     for t in c.execute("SELECT t.*, m.visto, m.stagioni_viste, m.viste_fino, m.rimanda FROM miei m JOIN titoli t ON t.id=m.titolo_id"):
         if t["tipo"] == "movie":
             if t["visto"]:
                 continue
-            out[t["id"]] = dict(t=t, pronte=[0], in_corso=[], in_arrivo=[], episodi=0)
+            out[t["id"]] = dict(t=t, pronte=[0], in_corso=[], in_arrivo=[], fuori_italia=[], episodi=0)
             continue
         riep = riepilogo(c, t["id"], t, iso(oggi))
-        pronte, in_corso, in_arrivo, episodi = [], [], [], 0
+        pronte, in_corso, in_arrivo, fuori_italia, episodi = [], [], [], [], 0
+        fuori = non_in_italia(c, t["id"], iso(oggi))
         sigla_n = int(t["prossimo_ep_sigla"][1:3]) if t["prossimo_ep_sigla"] else None
         for s in c.execute("SELECT * FROM stagioni WHERE titolo_id=? ORDER BY numero", (t["id"],)):
             n, u, f = s["numero"], data(s["uscita"]), data(s["fine"])
             r = riep.get(n) or {}
             if r.get("vista"):
+                continue
+            if n in fuori:
+                dal = data(fuori[n])
+                if not dal:
+                    fuori_italia.append(n)
+                elif dal <= oggi + dt.timedelta(days=GIORNI_ANNUNCI):
+                    in_arrivo.append((n, dal))
                 continue
             if u and u <= oggi:
                 if r.get("noti"):
@@ -266,8 +323,9 @@ def da_vedere(c, oggi):
                     pronte.append(n)
             elif u and u <= oggi + dt.timedelta(days=GIORNI_ANNUNCI):
                 in_arrivo.append((n, u))
-        if pronte or in_corso or in_arrivo:
-            out[t["id"]] = dict(t=t, pronte=pronte, in_corso=in_corso, in_arrivo=in_arrivo, episodi=episodi)
+        if pronte or in_corso or in_arrivo or fuori_italia:
+            out[t["id"]] = dict(t=t, pronte=pronte, in_corso=in_corso, in_arrivo=in_arrivo,
+                                fuori_italia=fuori_italia, episodi=episodi)
     return out
 
 
@@ -365,15 +423,12 @@ def calcola_consigliati(c, api, oggi):
                    for tid, p in grezzi.items() if c.execute("SELECT 1 FROM titoli WHERE id=?", (tid,)).fetchone()])
     serv = {r["id"]: r for r in c.execute("SELECT * FROM servizi WHERE seguito=1")}
     mappa = {r["id"]: r["servizio_id"] for r in c.execute("SELECT id, servizio_id FROM provider WHERE servizio_id IS NOT NULL")}
-    corretti = {}
-    for r in c.execute("SELECT titolo_id, servizio_id FROM correzioni"):
-        corretti.setdefault(r[0], set()).add(r[1])
     tenuti = []
     for tid in [t for t in sorted(punti, key=punti.get, reverse=True) if punti[t] > 0][:CONSIGLI_CANDIDATI]:
         tipo, x = dati[tid]
         it = api.provider_di(tipo, x["id"])
-        dove = sorted({mappa[p["provider_id"]] for o in ABBONAMENTO for p in it.get(o, [])
-                       if mappa.get(p["provider_id"]) in serv} - corretti.get(tid, set()))
+        dove = sorted((livelli(c, tid, {mappa[p["provider_id"]] for o in ABBONAMENTO for p in it.get(o, [])
+                                        if p["provider_id"] in mappa}) & set(serv)) - corretti(c, tid))
         if not dove:
             continue
         abbonato = any(serv[d]["stato"] == "attivo" for d in dove)
@@ -479,7 +534,7 @@ def consigli(c, oggi, azioni=None):
         for sid in x["dove"]:
             per_serv.setdefault(sid, []).append(x)
     out = []
-    for s in c.execute("SELECT * FROM servizi WHERE seguito=1 ORDER BY ordine, nome"):
+    for s in c.execute("SELECT * FROM servizi WHERE seguito=1 AND nel_piano=1 ORDER BY ordine, nome"):
         voci = per_serv.get(s["id"], [])
         pronti = [x for x in voci if x["pronte"]]
         attese = sorted([(f, x) for x in voci for _, f in x["in_corso"] if f] +
@@ -517,10 +572,17 @@ def consigli(c, oggi, azioni=None):
 # --- abbonamenti --------------------------------------------------------------
 def scadenze(c, oggi):
     """Avanza i rinnovi passati (un abbonamento attivo si rinnova da solo) e
-    registra gli eventi di rinnovo, fine e cronologia. Ritorna i testi nuovi."""
+    registra gli eventi di rinnovo, fine e cronologia. Ritorna i testi nuovi.
+    Registra anche gli addebiti passati e lo stato di ogni servizio (spesa.py).
+    Dove il piano chiede gia' di disdire o di mettere in pausa, l'avviso generico
+    del rinnovo lascia il posto ai promemoria della scadenza (spesa.py)."""
+    import spesa
     nuovi = []
+    attese = {r[0] for r in c.execute("SELECT servizio_id FROM azioni_attese")}
     for s in c.execute("SELECT * FROM servizi").fetchall():
+        ripartito = None
         if s["stato"] == "attivo" and s["pausa_fino"] and data(s["pausa_fino"]) <= oggi:
+            ripartito = data(s["pausa_fino"])
             # la pausa e' finita: il servizio e' ripartito da solo e ha addebitato
             c.execute("UPDATE servizi SET pausa_fino=NULL, pausa_dal=NULL, rinnovo=COALESCE(rinnovo, pausa_fino) WHERE id=?", (s["id"],))
             t = f"{s['nome']}: finita la pausa, l'abbonamento è ripartito"
@@ -529,23 +591,42 @@ def scadenze(c, oggi):
             s = c.execute("SELECT * FROM servizi WHERE id=?", (s["id"],)).fetchone()
         if s["stato"] == "attivo" and s["pausa_fino"]:
             f = data(s["pausa_fino"])
-            if (f - oggi).days <= GIORNI_RINNOVO:
+            if (f - oggi).days <= GIORNI_RINNOVO and s["id"] not in attese:
                 t = f"{s['nome']}: la pausa finisce il {f.strftime('%d/%m/%Y')} e riparte da solo. Se non ti serve, prolungala o disdici"
                 if evento(c, f"pausa:{s['id']}:{iso(f)}", "rinnovo", t, oggi, servizio_id=s["id"]):
                     nuovi.append(t)
             continue
         if s["stato"] == "attivo" and s["rinnovo"]:
             r = data(s["rinnovo"])
+            d = r
+            while d <= oggi:                      # gli addebiti passati, compreso quello di oggi
+                t = spesa.registra_addebito(c, s, d, "ripartenza" if d == ripartito else "rinnovo", oggi)
+                if t:
+                    nuovi.append(t)
+                d = piu_mesi(d, 12 if s["ciclo"] == "anno" else 1)
             while r < oggi:
                 r = piu_mesi(r, 12 if s["ciclo"] == "anno" else 1)
             if iso(r) != s["rinnovo"]:
                 c.execute("UPDATE servizi SET rinnovo=? WHERE id=?", (iso(r), s["id"]))
-            if (r - oggi).days <= GIORNI_RINNOVO:
-                prezzo = f" ({s['prezzo']:.2f} €)".replace(".", ",") if s["prezzo"] else ""
+            if (r - oggi).days <= GIORNI_RINNOVO and s["id"] not in attese:
+                pr = prezzo_al(s, r)
+                prezzo = f" ({pr:.2f} €)".replace(".", ",") if pr else ""
                 t = f"{s['nome']}: rinnovo il {r.strftime('%d/%m/%Y')}{prezzo}. Se non ti serve, disdici ora"
                 if evento(c, f"rinnovo:{s['id']}:{iso(r)}", "rinnovo", t, oggi, servizio_id=s["id"]):
                     nuovi.append(t)
+            pp = primo_pieno(s, oggi) if s["prezzo_offerta"] is not None and s["offerta_fino"] and \
+                data(s["offerta_fino"]) >= oggi - dt.timedelta(days=GIORNI_RINNOVO + GIORNI_OFFERTA + 31) else None
+            if pp and 0 <= (pp - oggi).days <= GIORNI_OFFERTA:
+                pieno = f"{s['prezzo']:.2f} €".replace(".", ",") if s["prezzo"] else "il prezzo pieno"
+                sconto = f"{s['prezzo_offerta']:.2f} €".replace(".", ",")
+                t = (f"{s['nome']}: l'offerta finisce, dal rinnovo del {pp.strftime('%d/%m/%Y')} paghi {pieno} "
+                     f"invece di {sconto}. Se non ti serve, disdici prima")
+                if evento(c, f"offerta:{s['id']}:{s['offerta_fino']}", "rinnovo", t, oggi, servizio_id=s["id"]):
+                    nuovi.append(t)
         if s["stato"] == "disdetto" and s["fine"]:
+            # disdetto con mesi ancora da pagare (preavviso, vincolo): i rinnovi prima della fine
+            for d in spesa.rinnovi_residui(s, spesa.storico_dal(c), oggi):
+                spesa.registra_addebito(c, s, d, "residuo", oggi)
             f = data(s["fine"])
             if 0 <= (f - oggi).days <= GIORNI_RINNOVO:
                 t = f"{s['nome']}: l'abbonamento finisce il {f.strftime('%d/%m/%Y')}"
@@ -557,6 +638,7 @@ def scadenze(c, oggi):
                      "cancellati. Riattiva almeno un mese prima di allora se vuoi conservarli")
                 if evento(c, f"cronologia:{s['id']}:{iso(rischio)}", "cronologia", t, oggi, servizio_id=s["id"]):
                     nuovi.append(t)
+    spesa.registra_stati(c, oggi)
     return nuovi
 
 
@@ -566,6 +648,7 @@ def scadenze(c, oggi):
 # lo attivi, non un mese di calendario). Le ipotesi, dette anche nella pagina:
 # una stagione si guarda quando e' completa, tutta di seguito; si guardano al
 # massimo `ore_mese` ore al mese; un servizio gia' pagato si usa per primo.
+GIORNI_OFFERTA = 7         # avviso della fine di un'offerta, prima del primo rinnovo a prezzo pieno
 PAUSA_SCARTO = 21          # giorni: una pausa che fa ripartire piu' lontano di cosi' da quando serve non conviene
 PIANO_PERIODI = 6
 PIANO_GIORNI = 30
@@ -647,9 +730,16 @@ def lavori(c, oggi):
                     if p == list(range(p[0], p[-1] + 1)) else "Stagioni " + ", ".join(map(str, p))
                 voci.append(dict(cosa=cosa, pronto=oggi, stimata=False,
                                  ore=sum(ore_stagione(c, t, n, visti.get(n, set())) for n in p)))
+            arrivo = dict(x["in_arrivo"])
+            fuori = non_in_italia(c, tid, iso(oggi))
             for n, _ in x["in_corso"] + x["in_arrivo"]:
                 f, stimata = fine_stagione(c, tid, n)
+                if n in fuori and f:
+                    f = max(f, arrivo[n])          # in Italia non prima del giorno d'arrivo
                 voci.append(dict(cosa=f"Stagione {n}", pronto=f, stimata=stimata,
+                                 ore=ore_stagione(c, t, n, visti.get(n, set()))))
+            for n in x["fuori_italia"]:
+                voci.append(dict(cosa=f"Stagione {n}", pronto=None, stimata=True, italia=True,
                                  ore=ore_stagione(c, t, n, visti.get(n, set()))))
         rimanda = t["rimanda"]
         for v in voci:
@@ -660,17 +750,52 @@ def lavori(c, oggi):
                 v["pronto"] = max(v["pronto"], data(rimanda)); v["rimandato"] = data(rimanda)
             if not dove:
                 v["perche"] = "su nessun servizio che segui"
+            elif v.get("italia"):
+                v["perche"] = "non ancora in Italia, arrivo non annunciato"
             elif not v["pronto"]:
                 v["perche"] = "data di uscita sconosciuta"
             (esclusi if v.get("perche") else pezzi).append(v)
     return pezzi, esclusi
 
 
-def prezzo_mese(s, medio):
-    """(euro per un periodo di 30 giorni, stimato?) Un annuale costa l'anno intero."""
-    if s["prezzo"]:
-        return s["prezzo"], False
-    return medio, True
+def prezzo_al(s, giorno):
+    """Il prezzo di un addebito in quel giorno: in offerta fino a `offerta_fino`
+    compreso, poi pieno. None se non e' segnato."""
+    if s["prezzo_offerta"] is not None and s["offerta_fino"] and giorno and giorno <= data(s["offerta_fino"]):
+        return s["prezzo_offerta"]
+    return s["prezzo"]
+
+
+def vincolo_fino(s, oggi):
+    """L'ultimo giorno pagato dai mesi vincolati in offerta, se il vincolo e' in
+    corso: fino ad allora il servizio non si puo' disdire. None altrimenti."""
+    if s["stato"] != "attivo" or not s["offerta_vincolo"] or not s["offerta_fino"] or data(s["offerta_fino"]) < oggi:
+        return None
+    pp = primo_pieno(s, oggi)                      # l'ultimo addebito scontato copre fino al giorno prima
+    return pp - dt.timedelta(days=1) if pp else piu_mesi(data(s["offerta_fino"]), 12 if s["ciclo"] == "anno" else 1) - dt.timedelta(days=1)
+
+
+def primo_pieno(s, oggi):
+    """Il primo rinnovo a prezzo pieno dopo l'offerta (None senza rinnovo noto)."""
+    if not s["rinnovo"]:
+        return None
+    d, fino = data(s["rinnovo"]), data(s["offerta_fino"]) if s["offerta_fino"] else None
+    while fino and d <= fino:
+        d = piu_mesi(d, 12 if s["ciclo"] == "anno" else 1)
+    return d
+
+
+def prezzo_mese(s, medio, giorno=None, nuovo=False):
+    """(euro per un periodo di 30 giorni, stimato?) Un annuale costa l'anno intero.
+    `giorno`: l'inizio del periodo, per l'offerta; None = il prezzo pieno. L'offerta
+    vale solo per l'abbonamento in corso: `nuovo` (attivato di nuovo) paga il pieno.
+    Senza prezzo: il prezzo tipico, o la stima del piano (`stima`, un livello non
+    costa meno di quello alternativo)."""
+    p = prezzo_al(s, giorno) if s["stato"] == "attivo" and not nuovo else s["prezzo"]
+    if p or (p is not None and p != s["prezzo"]):     # un'offerta a 0 € (mesi gratis) vale
+        return p, False
+    stima = s["stima"] if "stima" in s.keys() else None
+    return max(medio, stima or 0), True
 
 
 def ultimo_addebito(s, oggi):
@@ -705,7 +830,11 @@ def ancora_piano(c, oggi):
 def piano_attuale(c, oggi, senza=()):
     """Il piano come lo mostra la pagina: ore del mese scelte e ancora fissata."""
     from db import meta
-    return piano(c, oggi, int(meta(c, "ore_mese") or ORE_MESE), ancora=ancora_piano(c, oggi), senza=senza)
+    p = piano(c, oggi, int(meta(c, "ore_mese") or ORE_MESE), ancora=ancora_piano(c, oggi), senza=senza)
+    if not senza:                                  # il piano vero: le sue scadenze servono a spesa.py
+        import spesa
+        spesa.ricorda_azioni(c, p, oggi)
+    return p
 
 
 # azione del piano -> verdetto di Abbonamenti e Casa, quando non c'e' niente di pronto
@@ -738,12 +867,13 @@ def _aggiungi_gratis(out, resto, per, serv, pagato):
                 v["ore"] = round(v["ore"] - ore, 1); v["iniziato"] = True
 
 
-def _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi):
+def _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi, bloccati=frozenset()):
     """I periodi del piano rifatti sui mesi da pagare trovati da `risparmio.migliora`:
     stesse ore degli stessi titoli, meno mesi pagati. Aggiorna `pagato` (annuali
     comprati, mensili attivati adesso). Se non si risparmia, `out` resta com'e'."""
     import risparmio
-    ml = risparmio.migliora(dict(per=per, servizi=serv, pagato_iniziale=pagato_iniziale, periodi=out, medio=medio, oggi=oggi))
+    ml = risparmio.migliora(dict(per=per, servizi=serv, pagato_iniziale=pagato_iniziale, periodi=out, medio=medio, oggi=oggi,
+                                 bloccati=bloccati))
     if not ml:
         return out
     m, scelte, usato = ml
@@ -760,7 +890,7 @@ def _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi):
     dove_va = {}
     for (k, i), d in ordine:
         dove = [sid for sid in m.pezzi[k]["dove"] if sid in su[i]]
-        dove_va[(k, i)] = min(dove, key=lambda x: ((x, i) in pagate, prezzo_mese(serv[x], medio)[0], serv[x]["ordine"] or 0))
+        dove_va[(k, i)] = min(dove, key=lambda x: ((x, i) in pagate, prezzo_mese(serv[x], medio, per[i][0])[0], serv[x]["ordine"] or 0))
     usati = {(sid, i) for (_, i), sid in dove_va.items()}
     # 2) un mese pagato che copre piu' periodi (attivato adesso, annuale) si paga nel primo
     # in cui c'e' davvero qualcosa da guardare: altrimenti la voce spariva col suo costo
@@ -785,12 +915,12 @@ def _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi):
                 if (sid, i) not in pagate:
                     azione, costo, stimato = "pagato", 0.0, False
                 else:
-                    costo, stimato = prezzo_mese(s, medio)
                     if pausa_chiesta(s, oggi):
                         azione = "riprendi" if per[i][0] < data(s["pausa_fino"]) else "rinnova"
                     else:
                         # rinnovo se era pagato il periodo prima (da noi o gia' da prima)
                         azione = "rinnova" if (sid, i - 1) in pagate or (s["stato"] == "attivo" and (i == 0 or m.coperto(sid, i - 1))) else "attiva"
+                    costo, stimato = prezzo_mese(s, medio, per[i][0], nuovo=azione == "attiva")
                 voci[sid] = dict(s=s, azione=azione, titoli=[], ore=0.0, costo=costo, stimato=stimato)
             viste[k] += 1
             parte = z["orig"].get("parte", "") if quante[k] == 1 else \
@@ -802,15 +932,19 @@ def _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi):
     return nuovo
 
 
-def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimizza=True, senza=()):
+def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimizza=True, senza=(), ipotesi=None):
     """Il piano: per ogni periodo, quali servizi tenere o attivare e cosa guardarci.
     Greedy e spiegabile, non ottimo: prima i servizi gia' pagati, poi chi deve
     continuare, poi i nuovi dal piu' carico. Un servizio si attiva se ha
     abbastanza da guardare, se un titolo aspetta da troppo, o se nei prossimi
     periodi non arriva altro da unire; altrimenti si rimanda, col motivo."""
-    serv = {s["id"]: s for s in c.execute("SELECT * FROM servizi WHERE seguito=1 ORDER BY ordine, nome")}
+    serv = {s["id"]: dict(s) for s in c.execute("SELECT * FROM servizi WHERE seguito=1 AND nel_piano=1 ORDER BY ordine, nome")}
+    gruppo = gruppi(serv)
     noti = sorted(s["prezzo"] for s in serv.values() if s["prezzo"] and s["ciclo"] == "mese")
     medio = noti[len(noti) // 2] if noti else 0.0
+    for sid, s in serv.items():                    # un livello senza prezzo non costa meno degli altri del gruppo
+        if sid in gruppo and not s["prezzo"]:
+            s["stima"] = max([o["prezzo"] or 0 for o in serv.values() if gruppo.get(o["id"]) == gruppo[sid]] + [medio])
     ancora = min(ancora or oggi, oggi)
     primo = (oggi - ancora).days // PIANO_GIORNI
     per = [(ancora + dt.timedelta(days=PIANO_GIORNI * (primo + i)), ancora + dt.timedelta(days=PIANO_GIORNI * (primo + i + 1) - 1))
@@ -823,9 +957,21 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
             pagato[sid] = data(s["pausa_dal"]) - dt.timedelta(days=1)   # si guarda fino al giorno prima della pausa
         elif s["stato"] == "attivo":
             pagato[sid] = data(s["rinnovo"]) - dt.timedelta(days=1) if s["rinnovo"] else per[0][1]
+            if vincolo_fino(s, oggi):              # i mesi vincolati sono gia' spesi: non si evitano
+                pagato[sid] = max(pagato[sid], vincolo_fino(s, oggi))
         elif s["stato"] == "disdetto" and s["fine"] and data(s["fine"]) >= oggi:
             pagato[sid] = data(s["fine"])
+    ipotesi = ipotesi or {}                        # {servizio: ultimo giorno pagato}: un vincolo che si sta valutando
+    for sid, fine in ipotesi.items():
+        if sid in serv:
+            pagato[sid] = max(pagato.get(sid, fine), fine)
     pagato_iniziale = dict(pagato)                 # per il confronto col minimo (risparmio.py)
+    # un livello vincolato blocca gli altri livelli del suo gruppo finche' dura il
+    # vincolo: si aspetta la fine, niente cambio al buio
+    vincolati = {sid: vincolo_fino(s, oggi) for sid, s in serv.items() if sid in gruppo and vincolo_fino(s, oggi)}
+    vincolati.update({sid: f for sid, f in ipotesi.items() if sid in gruppo})
+    bloccati = frozenset((o, i) for sid, fino in vincolati.items() for o in gruppo if gruppo[o] == gruppo[sid] and o != sid
+                         for i in range(periodi) if per[i][0] + dt.timedelta(days=PIANO_GIORNI // 2) <= fino)
 
     def coperto(sid, i):
         """Pagato per almeno meta' del periodo: si usa senza spendere."""
@@ -861,7 +1007,7 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
             if azione == "pagato":
                 costo, stimato = 0.0, False
             else:
-                costo, stimato = prezzo_mese(s, medio)
+                costo, stimato = prezzo_mese(s, medio, ini, nuovo=azione == "attiva")
             x = voci.get(sid) or dict(s=s, azione=azione, titoli=[], ore=0.0, costo=costo, stimato=stimato)
             for v in pronti(sid, flessibili):
                 if cap <= 0.5:
@@ -891,12 +1037,22 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
                 assegna(sid, "pagato")
         # 2) il resto, chi era acceso prima per primo, poi dal piu' carico
         ore_su = {sid: sum(v["ore"] for v in pronti(sid)) for sid in serv if sid not in voci and not coperto(sid, i)}
-        for sid in sorted((s for s in ore_su if ore_su[s] > 0), key=lambda s: (s not in acceso_prima, -ore_su[s])):
+        for sid in sorted((s for s in ore_su if ore_su[s] > 0),
+                          key=lambda s: (s not in acceso_prima, -ore_su[s], prezzo_mese(serv[s], medio, ini)[0],
+                                         serv[s]["stato"] != "attivo", bool(serv[s]["livello_di"]))):
             mie = pronti(sid)
             if not mie:
                 continue                            # presi da un servizio scelto prima in questo periodo
             h = sum(v["ore"] for v in mie)
             s = serv[sid]
+            if (sid, i) in bloccati:
+                v = next(o for o in vincolati if gruppo[o] == gruppo[sid])
+                rinvii.append(dict(s=s, motivo=f"aspetta: {serv[v]['nome']} è vincolato fino al {breve(vincolati[v])}"))
+                continue
+            altro = next((o for o in voci if o != sid and gruppo.get(o) == gruppo.get(sid, -1) and voci[o]["azione"] != "pagato"), None)
+            if altro:                               # due livelli dello stesso servizio non si pagano insieme
+                rinvii.append(dict(s=s, motivo=f"aspetta: in questo periodo c'è già {serv[altro]['nome']}"))
+                continue
             if cap < min(h, disponibili / 2):
                 rinvii.append(dict(s=s, motivo="prima finisci quello che hai già in questo periodo"))
                 continue
@@ -929,7 +1085,7 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
     if ottimizza:
         for _ in range(5):                         # ogni ricostruzione puo' aprire altri risparmi
             prima = sum(q["costo"] for q in out)
-            out = _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi)
+            out = _ottimizza(out, per, serv, pagato, pagato_iniziale, medio, oggi, bloccati)
             if sum(q["costo"] for q in out) >= prima - 0.005:
                 break
     # 5) i titoli rimandati «solo se gratis»: nelle ore che restano dei mesi che si
@@ -984,6 +1140,8 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
             continue
         if s["stato"] == "attivo" and s["ciclo"] == "mese":
             r = data(s["rinnovo"]) if s["rinnovo"] else None
+            if vincolo_fino(s, oggi):              # si disdice (o si sospende) per il primo rinnovo a prezzo pieno
+                r = primo_pieno(s, oggi)
             k = next((i for i in range(periodi) if not coperto(sid, i)), None)
             if k is not None and k in pagati:
                 azioni.append(dict(s=s, tipo="tieni", quando=r, testo="Tienilo" + (f": al rinnovo del {breve(r)} ti serve ancora" if r else "")))
@@ -1027,6 +1185,8 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
                                        testo=f"Mettilo in pausa prima del {breve(r)}: {quanto}; {seguito}. Fino ad allora si guarda"))
                     continue
                 testo = (f"Disdici prima del {breve(r)}" if r else "Disdici") + ": fino ad allora resta attivo"
+                if vincolo_fino(s, oggi):
+                    testo += f" (vincolato fino al {breve(vincolo_fino(s, oggi))})"
                 if dopo is not None:
                     testo += f"; riattivalo verso il {breve(per[dopo][0])}"
                 azioni.append(dict(s=s, tipo="disdici", quando=r or oggi, testo=testo))
@@ -1038,8 +1198,14 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
             azioni.append(dict(s=s, tipo="pagato", quando=pagato.get(sid), testo=f"Annuale, pagato fino al {breve(data(s['rinnovo']))}" if s["rinnovo"] else "Annuale"))
         elif pagati:
             j = pagati[0]
-            azioni.append(dict(s=s, tipo="attiva", quando=per[j][0],
-                               testo="Attivalo adesso" if j == 0 else f"Attivalo verso il {breve(per[j][0])}"))
+            al_posto = next((serv[o]["nome"] for o in gruppo if o != sid and gruppo[o] == gruppo.get(sid)
+                             and serv[o]["stato"] == "attivo"), None)
+            if al_posto:                            # un altro livello dello stesso servizio: si cambia pass
+                testo = (f"Passa a {s['nome']} adesso" if j == 0 else f"Passa a {s['nome']} verso il {breve(per[j][0])}") + \
+                    f", al posto di {al_posto}"
+            else:
+                testo = "Attivalo adesso" if j == 0 else f"Attivalo verso il {breve(per[j][0])}"
+            azioni.append(dict(s=s, tipo="attiva", quando=per[j][0], testo=testo, al_posto=al_posto))
         elif not usi:
             azioni.append(dict(s=s, tipo="niente", quando=None, testo="Non ti serve nei prossimi sei mesi"))
     ordine = {"disdici": 0, "proroga": 0, "pausa": 0, "riprendi": 1, "attiva": 1, "tieni": 2, "pagato": 3, "niente": 4}
@@ -1051,19 +1217,129 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
         q["speso"] = []
         for s in serv.values():
             d = ultimo_addebito(s, oggi)
-            if d and q["inizio"] <= d <= q["fine"] and s["prezzo"]:
-                q["speso"].append(dict(s=s, quando=d, costo=s["prezzo"]))
+            if d and q["inizio"] <= d <= q["fine"] and prezzo_al(s, d):
+                q["speso"].append(dict(s=s, quando=d, costo=prezzo_al(s, d)))
         q["costo_speso"] = round(sum(x["costo"] for x in q["speso"]), 2)
 
     oltre = list(resto)
     spesa = round(sum(p["costo"] for p in out), 2)
     # confronto: tenere attivi, per tutti i periodi, i mensili attivi oggi
-    oggi_attivi = round(sum((s["prezzo"] or medio) * periodi for s in serv.values()
-                            if s["stato"] == "attivo" and s["ciclo"] == "mese" and not in_pausa(s, oggi)), 2)
-    tutti = round(sum((s["prezzo"] or medio) * (periodi if s["ciclo"] == "mese" else 0) for s in serv.values()), 2)
+    # (i mesi vincolati non contano: si pagano in tutti e due i casi)
+    def evitabili(s):
+        return [a for a, _ in per if not (vincolo_fino(s, oggi) and a + dt.timedelta(days=PIANO_GIORNI // 2) <= vincolo_fino(s, oggi))]
+    oggi_attivi = round(sum(prezzo_mese(s, medio, a)[0] for s in serv.values()
+                            if s["stato"] == "attivo" and s["ciclo"] == "mese" and not in_pausa(s, oggi) for a in evitabili(s)), 2)
+    tutti = round(sum(prezzo_mese(s, medio, a)[0] for s in serv.values() if s["ciclo"] == "mese" for a in evitabili(s)), 2)
     return dict(periodi=out, azioni=azioni, oltre=oltre, esclusi=esclusi, spesa=spesa, oggi_attivi=oggi_attivi,
-                per=per, pagato_iniziale=pagato_iniziale, servizi=serv, oggi=oggi,
+                per=per, pagato_iniziale=pagato_iniziale, servizi=serv, oggi=oggi, bloccati=bloccati,
                 tutti=tutti, stimati=[s["nome"] for s in serv.values() if not s["prezzo"]], medio=medio, ore_mese=ore_mese)
+
+
+# --- offerte vincolate da valutare ---------------------------------------------
+STIME_OFFERTE = {"prudente": "prudente: oltre il piano, senza vincolo il servizio non si usa",
+                 "abitudini": "dalle abitudini: oltre il piano lo usi come finora",
+                 "lungo": "piano allungato fino alla fine del vincolo"}
+STORICO_DEBOLE = 60        # giorni di storico sotto cui la stima dalle abitudini e' debole
+
+
+def inizio_offerta(s, oggi):
+    """Da quando varrebbe un'offerta: un servizio attivo e pagato la prende dal
+    prossimo rinnovo (i giorni pagati restano), gli altri da oggi."""
+    if s["stato"] == "attivo" and s["rinnovo"] and not pausa_chiesta(s, oggi):
+        r = data(s["rinnovo"])
+        while r <= oggi:                           # rinnovo di oggi: gia' addebitato a prezzo pieno
+            r = piu_mesi(r, 12 if s["ciclo"] == "anno" else 1)
+        return r
+    return oggi
+
+
+def offerta_non_valutabile(s, serv, oggi):
+    """Perche' un'offerta su `s` non si puo' valutare ne' attivare (None = si puo').
+    (esito, giorno): vincolo in corso suo o di un altro livello dello stesso
+    servizio (si aspetta la fine), pausa chiesta (prima si riprende)."""
+    g = gruppi(serv)
+    for o in [s["id"]] + [x for x in g if x != s["id"] and g[x] == g.get(s["id"])]:
+        if o in serv and vincolo_fino(serv[o], oggi):
+            return "vincolato", vincolo_fino(serv[o], oggi), serv[o]["nome"]
+    if s["stato"] == "attivo" and pausa_chiesta(s, oggi):
+        return "pausa", data(s["pausa_fino"]), s["nome"]
+    return None
+
+
+def quota_attivo(c, sid, oggi):
+    """(frazione dei giorni «attivo» da storico_dal a oggi, giorni di storico)."""
+    from db import meta
+    dal = data(meta(c, "storico_dal")) or oggi
+    giorni = (oggi - dal).days + 1
+    storia = [(data(r[0]), r[1]) for r in c.execute("SELECT dal, stato FROM stati_servizi WHERE servizio_id=? ORDER BY dal", (sid,))]
+    attivi, st, g = 0, None, dal
+    while g <= oggi:
+        for d, x in storia:
+            if d <= g:
+                st = x
+        attivi += st == "attivo"
+        g += dt.timedelta(days=1)
+    return (attivi / giorni if giorni > 0 else 0.0), giorni
+
+
+def valuta_offerte(c, oggi, p, stima=None):
+    """Per ogni offerta disponibile: conviene attivarla col vincolo? Confronta il
+    piano di oggi (A) con lo stesso piano se l'offerta fosse attiva (B, il
+    servizio pagato per tutto il vincolo). Oltre l'orizzonte del piano conta la
+    stima scelta in Impostazioni."""
+    from db import meta
+    stima = stima or meta(c, "offerte_stima") or "prudente"
+    if stima not in STIME_OFFERTE:
+        stima = "prudente"
+    serv = p["servizi"]
+    ore = p["ore_mese"]
+    ancora = ancora_piano(c, oggi)
+    lunghi = {}
+    out = []
+    for o in c.execute("""SELECT o.*, s.nome FROM offerte_disponibili o JOIN servizi s ON s.id=o.servizio_id
+                          ORDER BY o.attivabile_fino IS NULL, o.attivabile_fino, s.ordine, s.nome""").fetchall():
+        x = dict(o=o, sid=o["servizio_id"], stima=stima)
+        s = serv.get(o["servizio_id"])
+        if o["attivabile_fino"] and data(o["attivabile_fino"]) < oggi:
+            x["esito"] = "scaduta"; out.append(x); continue
+        if not s:
+            x["esito"] = "fuori"; out.append(x); continue           # non seguito o fuori dal piano
+        if s["ciclo"] != "mese":
+            x["esito"] = "annuale"; out.append(x); continue
+        nv = offerta_non_valutabile(s, serv, oggi)
+        if nv:
+            x["esito"], x["fino"], x["chi"] = nv; out.append(x); continue
+        da = inizio_offerta(s, oggi)
+        fine = piu_mesi(da, o["mesi"]) - dt.timedelta(days=1)
+        pieno, stimato = prezzo_mese(s, p["medio"])
+        vincolo = round(o["mesi"] * o["prezzo"], 2)
+        orizzonte = p["per"][-1][1]
+        b = piano(c, oggi, ore, ancora=ancora, ipotesi={s["id"]: fine})
+        senza, con, oltre, nota = p["spesa"], round(b["spesa"] + vincolo, 2), 0.0, ""
+        if fine > orizzonte:
+            if stima == "abitudini":
+                quota, giorni = quota_attivo(c, s["id"], oggi)
+                mesi_oltre = (fine - orizzonte).days / 30.44
+                oltre = round(mesi_oltre * quota * pieno, 2)
+                nota = f"usato il {round(quota * 100)}% dei giorni negli ultimi {giorni}" + \
+                    (": storico corto, stima debole" if giorni < STORICO_DEBOLE else "")
+            elif stima == "lungo":
+                n = math.ceil(((fine - p["per"][0][0]).days + 1) / PIANO_GIORNI)   # dal periodo in corso, non dall'ancora
+                if n not in lunghi:
+                    lunghi[n] = piano(c, oggi, ore, periodi=n, ancora=ancora)
+                bl = piano(c, oggi, ore, periodi=n, ancora=ancora, ipotesi={s["id"]: fine})
+                senza, con = lunghi[n]["spesa"], round(bl["spesa"] + vincolo, 2)
+                nota = f"piano di {n} periodi fino al {breve(lunghi[n]['per'][-1][1])}"
+            else:
+                nota = "oltre il piano non conta nessun uso"
+        else:
+            nota = "il vincolo sta dentro il piano: le stime coincidono"
+        senza = round(senza + oltre, 2)
+        x.update(esito="conviene" if con < senza - 0.005 else "no", con=con, senza=senza, vincolo=vincolo, da=da, fine=fine,
+                 pieno=pieno, stimato=stimato, nota=nota, risparmio=round(senza - con, 2),
+                 soglia=math.ceil(vincolo / pieno - 1e-9) if pieno else None)
+        out.append(x)
+    return out
 
 
 def promemoria(c, oggi, p):
@@ -1075,7 +1351,7 @@ def promemoria(c, oggi, p):
       primo giorno e «Disdici» due giorni prima dei 30 giorni pagati.
     Quando l'utente segna l'attivazione in Abbonamenti, il servizio diventa
     attivo e i due eventi del tratto lasciano il posto al «Disdici» del rinnovo."""
-    serv = {s["id"]: s for s in c.execute("SELECT * FROM servizi WHERE seguito=1")}
+    serv = {s["id"]: s for s in c.execute("SELECT * FROM servizi WHERE seguito=1 AND nel_piano=1")}
     pagati = {}
     for q in p["periodi"]:
         for x in q["voci"]:
