@@ -31,6 +31,20 @@ ok("palinsesto.js: copia il codice nel modulo vero all'invio", 'getElementById("
 r = s.post(B + "/accesso", data=dict(nome="prova", password="sbagliata", codice="000000")); ok("password sbagliata -> 401", r.status_code == 401)
 r = s.post(B + "/accesso", data=dict(nome="prova", password="prova-prova-123", codice=pyotp.TOTP("JBSWY3DPEHPK3PXP").now(), dopo="/novita"), allow_redirects=False)
 ok("accesso giusto -> torna a /novita", r.status_code == 302 and r.headers["Location"].endswith("/novita"), (r.status_code, r.headers.get("Location")))
+# rinvii verso un altro sito: anche col TAB, che Werkzeug toglie dalla Location
+for _d in ("/%09/esterno.example", "//esterno.example", "/%5Cesterno.example"):
+    r = s.get(B + "/token/rinnova?dopo=" + _d, allow_redirects=False)
+    ok(f"rinnovo con dopo={_d}: si resta qui", r.status_code == 302 and "esterno" not in r.headers["Location"], (r.status_code, r.headers.get("Location")))
+ok("accesso: il «dopo» esterno non finisce nel modulo", "esterno.example" not in requests.get(B + "/accesso?dopo=/%09/esterno.example").text)
+r = requests.post(B + "/accesso", data=dict(nome="perché", password="x", codice="é")); ok("nome e codice con accenti -> 401, non 500", r.status_code == 401, r.status_code)
+def _enorme(n):
+    import socket
+    k = socket.create_connection(("127.0.0.1", int(B.rsplit(":", 1)[1])), timeout=3)
+    k.sendall(f"POST /accesso HTTP/1.1\r\nHost: x\r\nContent-Length: {n}\r\n\r\n".encode())
+    try: return int(k.recv(200).split()[1])
+    except (OSError, IndexError): return None
+    finally: k.close()
+ok("corpo da 900 MB senza accesso -> 413 subito, senza riceverlo", _enorme(900 * 2**20) == 413)
 r = s.post(B + "/accesso", data=dict(nome="prova", password="prova-prova-123", codice="1", dopo="//esterno.example"), allow_redirects=False)
 for p in ["/", "/cerca", "/liste", "/liste/1", "/liste/tutti", "/liste/piaciuti", "/liste/avvisi", "/liste/1?da_vedere=1&miei_abb=1&tipo=tv&servizio=1",
           "/novita", "/novita?servizio=1", "/servizio/1", "/servizio/3", "/abbonamenti", "/impostazioni", "/importa", "/come-funziona", "/t/tv/1", "/t/movie/2", "/static/stile.css"]:
@@ -94,6 +108,9 @@ r = s.get(B + "/liste/visti"); ok("...e compare fra i Visti", "Film Due" in r.te
 r = s.post(B + "/t/movie/2", data=dict(azione="visto", csrf=csrf)); ok("spunta tolta: rientra", "✓ Da vedere" in r.text)
 r = s.post(B + "/t/movie/2", data=dict(azione="lista", lista=1, csrf=csrf, torna="//esterno.example"), allow_redirects=False)
 ok("«torna» esterno ignorato", r.status_code == 302 and "esterno" not in r.headers["Location"], r.headers.get("Location"))
+r = s.post(B + "/t/movie/2", data=dict(azione="lista", lista=1, csrf=csrf, torna="/\t/esterno.example"), allow_redirects=False)
+ok("«torna» esterno col TAB ignorato", r.status_code == 302 and "esterno" not in r.headers["Location"], r.headers.get("Location"))
+r = s.post(B + "/t/movie/2", data=dict(azione="lista", lista=1, csrf=csrf), allow_redirects=False)   # com'era
 r = s.post(B + "/abbonamenti/1", data=dict(stato="attivo", ciclo="mese", prezzo="13,99", rinnovo="2026-10-15", csrf=csrf))
 ok("salva abbonamento", r.status_code == 200 and "13,99" in r.text)
 ok("spesa mensile", "Spesa attuale: <b>13,99 €</b>" in r.text, re.search(r"Spesa attuale.*", r.text))

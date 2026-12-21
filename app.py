@@ -178,7 +178,7 @@ def serratura():
         return redirect(url_for("rinnova", dopo=dopo), 303)
     if request.method == "POST":
         t = request.headers.get("X-CSRF") or request.form.get("csrf", "")
-        if not hmac.compare_digest(t, g.tok["csrf"]):
+        if not uguali(t, g.tok["csrf"]):
             abort(400)
 
 
@@ -192,7 +192,17 @@ def pagina_di(percorso):
 
 
 def dopo_sicuro(dopo):
-    return dopo if dopo and dopo.startswith("/") and not dopo.startswith("//") and "\\" not in dopo else ""
+    """dopo se e' un percorso di questo sito, altrimenti "". Niente caratteri di controllo: Werkzeug
+    toglie i TAB dalla Location, e «/<TAB>/altro.example» diventerebbe un altro sito."""
+    if not dopo or not dopo.startswith("/") or dopo.startswith("//") or "\\" in dopo \
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in dopo):
+        return ""
+    return dopo
+
+
+def uguali(a, b):
+    """compare_digest anche con lettere accentate (fra stringhe non ASCII solleva TypeError)."""
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
 
 
 def metti_cookie(r, d, rinnovo=None):
@@ -253,12 +263,12 @@ def accesso():
     nome = request.form.get("nome", "")
     pw = request.form.get("password", "")
     cod = re.sub(r"\s", "", request.form.get("codice", ""))
-    giusto = hmac.compare_digest(nome, u["nome"]) & password_giusta(u, pw)
+    giusto = uguali(nome, u["nome"]) & password_giusta(u, pw)
     totp = pyotp.TOTP(u["totp"])
     passo = None
     for delta in (0, -1, 1):
         n = int(time.time()) // 30 + delta
-        if hmac.compare_digest(totp.generate_otp(n), cod):
+        if uguali(totp.generate_otp(n), cod):
             passo = n
     with _lock:
         if giusto and passo is not None and passo > _ultimo_totp[0]:
@@ -777,7 +787,7 @@ def scheda_azione(tipo, tmdb_id):
         spesa.causa(c(), f"«{nome}»: {AZIONI_PIANO[az]}")
     c().commit()
     torna = request.form.get("torna", "")
-    if torna.startswith("/") and not torna.startswith("//"):
+    if dopo_sicuro(torna):
         return redirect(torna)
     return redirect(url_for("scheda", tipo=tipo, tmdb_id=tmdb_id) + ancora)
 
@@ -807,7 +817,7 @@ def consigliati_azione():
     c().execute("DELETE FROM consigliati WHERE titolo_id=?", (tid,))
     c().commit()
     torna = request.form.get("torna", "")
-    return redirect(torna if torna.startswith("/") and not torna.startswith("//") else url_for("casa"))
+    return redirect(torna if dopo_sicuro(torna) else url_for("casa"))
 
 
 @app.route("/liste")
@@ -981,7 +991,7 @@ def piano_cambiato(o, p):
 
 def torna_a(predefinito):
     torna = request.form.get("torna", "")
-    return redirect(torna if torna.startswith("/") and not torna.startswith("//") else predefinito)
+    return redirect(torna if dopo_sicuro(torna) else predefinito)
 
 
 @app.route("/piano/visto", methods=["POST"])
@@ -1206,7 +1216,7 @@ def offerte_servizio(sid):
         except Exception as e:
             log(f"calendario: {e}")
     torna = request.form.get("torna", "")
-    return redirect(torna if torna.startswith("/") and not torna.startswith("//") else url_for("abbonamenti") + f"#s{sid}")
+    return redirect(torna if dopo_sicuro(torna) else url_for("abbonamenti") + f"#s{sid}")
 
 
 @app.route("/abbonamenti/avviso-pass", methods=["POST"])
@@ -1269,7 +1279,7 @@ def abbonamento_fatto(sid):
     except Exception as e:
         log(f"calendario: {e}")
     torna = request.form.get("torna", "")
-    return redirect(torna if torna.startswith("/") and not torna.startswith("//") else url_for("piano"))
+    return redirect(torna if dopo_sicuro(torna) else url_for("piano"))
 
 
 @app.route("/impostazioni")
@@ -1594,4 +1604,5 @@ if __name__ == "__main__":
     if not config.solo_https():
         log("ATTENZIONE: PALINSESTO_HTTP=1, token anche senza HTTPS: solo in una rete di cui ti fidi")
     log(f"Palinsesto in ascolto su 0.0.0.0:{PORTA}" + (" (PROVA)" if PROVA else ""))
-    serve(app, host="0.0.0.0", port=PORTA, threads=4, ident=None)
+    serve(app, host="0.0.0.0", port=PORTA, threads=4, ident=None,
+          max_request_body_size=app.config["MAX_CONTENT_LENGTH"] + 1)   # waitress riceve tutto il corpo prima di Flask
