@@ -3,10 +3,12 @@ visto e approvato («Va bene»), per avvisarlo quando cambiano i mesi da pagare 
 di solito perche' ha aggiunto titoli, o perche' di notte sono arrivate date nuove —
 con il costo di ciascun titolo nuovo, cosi' puo' decidere di rimandarlo.
 
-Si confrontano i servizi usati in ogni periodo, tolti quelli gratis per tutto il
-piano (un annuale) e i titoli rimandati «solo se gratis», e solo nei periodi che
-i due piani hanno in comune: col passare dei giorni un periodo esce e uno entra,
-e questo non e' un cambiamento.
+Dei due piani si ricordano i servizi usati in ogni periodo (non i titoli rimandati
+«solo se gratis»), ma si confrontano gli ADDEBITI che ne seguono, tutti e due con
+cio' che e' pagato oggi: usare un servizio gia' pagato non costa, un annuale si paga
+una volta, un rinnovo previsto e poi fatto non e' un risparmio. E solo nei periodi
+che i due piani hanno in comune: col passare dei giorni un periodo esce e uno
+entra, e questo non e' un cambiamento.
 """
 import hashlib, json
 
@@ -31,6 +33,31 @@ def impronta(p):
     return dict(usati=[list(u) for u in usati], titoli=titoli, periodi=[a.isoformat() for a, _ in p["per"]])
 
 
+def addebiti(usati, p):
+    """{(servizio, inizio del periodo): euro} da pagare per usare quei servizi in quei
+    periodi, con le regole del piano: niente dove e' gia' pagato, un annuale solo la
+    prima volta, un mensile attivato adesso puo' coprire anche il periodo dopo."""
+    per, serv, pag = p["per"], p["servizi"], p["pagato_iniziale"]
+    indice = {a.isoformat(): i for i, (a, _) in enumerate(per)}
+    meta_periodo = logica.dt.timedelta(days=logica.PIANO_GIORNI // 2)
+    coperto = lambda sid, i: sid in pag and pag[sid] >= per[i][0] + meta_periodo
+    # attivato adesso vale 30 giorni da oggi, salvo che il piano paghi anche il periodo dopo
+    dopo = len(per) > 1 and p["oggi"] + logica.dt.timedelta(days=logica.PIANO_GIORNI - 1) >= per[1][0] + meta_periodo
+    due_volte = {x["s"]["id"] for q in p["periodi"][1:2] for x in q["voci"] if x["azione"] != "pagato"}
+    out, pagati = {}, set()
+    for sid, d in sorted(usati, key=lambda u: (u[1], u[0])):
+        if sid not in serv or d not in indice:     # un servizio tolto dal piano, un periodo passato
+            continue
+        i, s = indice[d], serv[sid]
+        if coperto(sid, i) or (s["ciclo"] == "anno" and any(x == sid for x, _ in pagati)) or \
+           (i == 1 and dopo and (sid, 0) in pagati and sid not in due_volte):
+            continue
+        continua = i == 0 or coperto(sid, i - 1) or (sid, i - 1) in pagati
+        out[(sid, d)] = logica.prezzo_mese(s, p["medio"], per[i][0], nuovo=not continua)[0]
+        pagati.add((sid, i))
+    return out
+
+
 def segna_visto(c, p):
     db.meta(c, META, json.dumps(impronta(p))); c.commit()
 
@@ -46,14 +73,14 @@ def stato(c, oggi, p):
     if not visto:
         segna_visto(c, p); return None
     comuni = set(ora["periodi"]) & set(visto["periodi"])
-    a = {tuple(u) for u in ora["usati"] if u[1] in comuni}
-    b = {tuple(u) for u in visto["usati"] if u[1] in comuni}
+    costa = addebiti([u for u in ora["usati"] if u[1] in comuni], p)
+    costava = addebiti([u for u in visto["usati"] if u[1] in comuni], p)
+    a, b = set(costa), set(costava)
     if a == b:
-        if ora["titoli"] != visto["titoli"] or ora["periodi"] != visto["periodi"]:
+        if ora != visto:
             segna_visto(c, p)                     # cambiato qualcosa che non costa: si aggiorna in silenzio
         return None
     serv = p["servizi"]
-    prezzo = lambda sid, d: logica.prezzo_mese(serv[sid], p["medio"], logica.data(d))[0]
     inizio = {q["inizio"].isoformat(): q["inizio"] for q in p["periodi"]}
     nomi = lambda xs: [dict(s=serv[sid], dal=inizio[d]) for sid, d in sorted(xs, key=lambda y: (y[1], serv[y[0]]["nome"]))]
     titoli = {y["t"]["id"]: y["t"] for q in p["periodi"] for x in q["voci"] for y in x["titoli"]}
@@ -62,7 +89,7 @@ def stato(c, oggi, p):
         senza = logica.piano_attuale(c, oggi, senza={tid})
         nuovi.append(dict(t=titoli[tid], costo=round(p["spesa"] - senza["spesa"], 2)))
     return dict(chiave=hashlib.sha256(repr(sorted(a)).encode()).hexdigest()[:16], piu=nomi(a - b), meno=nomi(b - a),
-                delta=round(sum(prezzo(s, d) for s, d in a - b) - sum(prezzo(s, d) for s, d in b - a), 2), nuovi=nuovi)
+                delta=round(sum(costa[x] for x in a - b) - sum(costava[x] for x in b - a), 2), nuovi=nuovi)
 
 
 def testo(cam):

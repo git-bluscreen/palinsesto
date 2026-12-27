@@ -671,6 +671,34 @@ p2.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES ('movie:901', ?)", (is
 p2.execute("INSERT INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES ('movie:901', 3, 'flatrate', ?)", (iso(-40),)); p2.commit()
 atteso("...un titolo in piu' sull'annuale gia' pagato: nessun avviso", [str(cambiamenti.stato(p2, D, pa()))], "None")
 
+# l'avviso conta gli addebiti, non i periodi in cui un servizio si usa
+def finto_piano(usi, pagato, ciclo="anno", da=0, oggi=None):
+    per = [(D + dt.timedelta(30 * (da + i)), D + dt.timedelta(30 * (da + i) + 29)) for i in range(6)]
+    s = dict(id=1, nome="Finto", prezzo=60.0, ciclo=ciclo, stato="attivo", prezzo_offerta=None, offerta_fino=None)
+    per_q = [dict(inizio=a, voci=[dict(s=s, azione="pagato", titoli=[dict(t=dict(id="t"))])] if da + i in usi else []) for i, (a, _) in enumerate(per)]
+    return dict(per=per, servizi={1: s}, pagato_iniziale={1: D + dt.timedelta(pagato)}, periodi=per_q, medio=8.0, spesa=0, oggi=oggi or per[0][0])
+
+def confronto(prima, dopo):
+    cambiamenti.segna_visto(p2, prima)
+    k = cambiamenti.stato(p2, dopo["oggi"], dopo)
+    return str(k and ([x["dal"].isoformat() for x in k["piu"]], [x["dal"].isoformat() for x in k["meno"]], k["delta"]))
+
+atteso("avviso: un annuale che scade a meta' piano, usato in altri periodi gia' pagati, non costa",
+       [confronto(finto_piano([], 110), finto_piano([0, 2], 110))], "None")
+atteso("...entra un periodo oltre la scadenza: l'annuale non e' piu' gratis per tutto il piano, ma niente avviso",
+       [confronto(finto_piano([1, 3], 170), finto_piano([1, 3], 170, da=1))], "None")
+atteso("...un annuale da comprare, usato in due periodi, si conta una volta",
+       [confronto(finto_piano([], -1), finto_piano([0, 2], -1))], f"(['{iso(0)}'], [], 60.0)")
+atteso("...l'acquisto dell'annuale si sposta: nessuna differenza di costo",
+       [confronto(finto_piano([3], -1), finto_piano([1, 3], -1))], f"(['{iso(30)}'], ['{iso(90)}'], 0.0)")
+atteso("...un mese previsto e poi pagato davvero non e' un risparmio",
+       [confronto(finto_piano([0, 1], -1, "mese"), finto_piano([0, 1], 29, "mese"))], "None")
+atteso("...un mese in piu' e uno in meno: si pareggiano",
+       [confronto(finto_piano([2], -1, "mese"), finto_piano([4], -1, "mese"))], f"(['{iso(120)}'], ['{iso(60)}'], 0.0)")
+for nome, q in [("piano", pa()), ("piano a meta' periodo", logica.piano_attuale(p2, D + dt.timedelta(20)))]:
+    atteso(f"...gli addebiti ricavati sono la spesa del {nome}",
+           [f"{sum(cambiamenti.addebiti(cambiamenti.impronta(q)['usati'], q).values()):.2f}"], f"{q['spesa']:.2f}")
+
 # Spesa (16/11): storico degli addebiti, evitabili, previsioni, promemoria
 import spesa, calendario, json as _json
 f3 = pathlib.Path(os.environ["PALINSESTO_DATI"]) / "spesa.db"
