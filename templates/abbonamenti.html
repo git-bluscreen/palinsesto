@@ -31,6 +31,7 @@
         {% if s.livello_di %} · pass alternativo a {{ nomi.get(s.livello_di) }}{% endif %}
         {% if not s.nel_piano %} · solo spesa{% endif %}
         {% if not s.seguito %} · non seguito{% endif %}
+        {% if s.escluso %} · escluso dal piano{% endif %}
       </small>
     </span>
     {% if x %}<span class="etichetta v-{{ x.verdetto }}">{{ mm.ETICHETTE[x.verdetto] }}</span>{% endif %}
@@ -47,6 +48,10 @@
   </div>
   {% endif %}
 
+  {% if s.escluso or (s.seguito and s.nel_piano) %}
+  <div class="nota escludi-servizio">{{ mm.escludi(s, csrf, '/abbonamenti#s' ~ s.id, 'Non rinnovarlo' if s.stato == 'attivo' else 'Non attivarlo') }}
+    {% if s.escluso %}Escluso: il piano non lo fa pagare; i giorni già pagati si usano.{% else %}Il piano non lo proporrà più, finché non lo rimetti.{% endif %}</div>
+  {% endif %}
   <form method="post" action="{{ url_for('abbonamento_salva', sid=s.id) }}" class="form-abbonamento">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <fieldset class="scelta-stato">

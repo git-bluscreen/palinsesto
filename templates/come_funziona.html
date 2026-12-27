@@ -38,6 +38,7 @@
     <li><span class="etichetta v-aspetta">{{ mm.ETICHETTE['aspetta'] }}</span> <span>niente di pronto, ma qualcosa arriva o si completa: la data è quella del primo.</span></li>
     <li><span class="etichetta v-disdici">{{ mm.ETICHETTE['disdici'] }}</span> <span>sei abbonato e non c'è niente di tuo da vedere né in arrivo.</span></li>
     <li><span class="etichetta v-niente">{{ mm.ETICHETTE['niente'] }}</span> <span>niente da vedere e niente da pagare (non abbonato, o in pausa).</span></li>
+    <li><span class="etichetta v-escluso">{{ mm.ETICHETTE['escluso'] }}</span> <span>hai scelto «Non attivarlo»: il piano non lo propone.</span></li>
   </ul>
   <p class="nota">Il consiglio guarda un servizio alla volta. Per decidere tenendo conto di tutti insieme, e del tempo che hai, c'è il piano.</p>
 </section>
@@ -57,6 +58,7 @@
   </ul>
   <p><b>Quando il piano cambia</b> (hai aggiunto titoli, o di notte sono arrivate date nuove) e cambiano i mesi da pagare, in cima al piano e alla pagina iniziale compare un avviso: cosa cambia, e quanto costa ciascun titolo nuovo. Di notte arriva anche una notifica. Un titolo che costa puoi <b>rimandarlo</b>: «solo se gratis» lo fa entrare solo negli spazi dei mesi che paghi comunque (o già pagati), «non prima del…» lo considera da quella data. I rimandati sono elencati in fondo al piano e si rimettono con un tocco. «Va bene così» toglie l'avviso.</p>
   <p>In cima al piano, «<b>Cosa fare adesso</b>» traduce tutto in azioni per servizio: attiva, tieni, metti in pausa, riprendi, disdici. Quando lo hai fatto, il tasto accanto («L'ho attivato oggi», «L'ho disdetto»…) aggiorna l'abbonamento e il piano si ricalcola.</p>
+  <p><b>Un servizio che non vuoi</b> si esclude con «Non attivarlo» (qui accanto all'azione, o in Abbonamenti; «Non rinnovarlo» se è attivo): il piano non lo fa più pagare, ma usa i giorni già pagati, e novità e avvisi restano. I titoli che si vedono anche altrove vanno sull'altro servizio, gli altri finiscono in «Fuori dal piano». Gli esclusi sono in fondo al piano, con «Rimettilo nel piano».</p>
   <p class="nota">La spesa del piano è confrontata con quella di tenere attivi, per gli stessi mesi, gli abbonamenti mensili che hai oggi. Un servizio senza prezzo conta il prezzo tipico degli altri, segnalato come stima. Le date di fine segnate «stima» contano un episodio a settimana. Il piano cerca la <b>spesa più bassa</b> per vedere le stesse cose. Mese per mese, quanto hai speso e quanto spenderai si vede in <a href="{{ url_for('spesa_pagina') }}">Spesa</a>.</p>
   <p class="nota">Disdire subito dopo aver attivato di solito lascia il servizio attivo fino alla fine del mese pagato: per questo il piano dice «disdici prima del…» la data del rinnovo, e fino ad allora si guarda.</p>
 </section>

@@ -1065,6 +1065,50 @@ v.close()
 sid_web = c.execute("SELECT id FROM servizi ORDER BY id LIMIT 1").fetchone()[0]
 c.executemany("INSERT OR IGNORE INTO addebiti (servizio_id, giorno, importo, origine, evitabile, registrato) VALUES (?,?,9.99,'rinnovo','Disdici prima del rinnovo',?)",
               [(sid_web, (dt.date.today() - dt.timedelta(days=k)).isoformat(), D.isoformat()) for k in (1, 2)])
+# «Non attivarlo»: un servizio escluso non si paga piu', ma cio' che e' pagato si usa
+fe = pathlib.Path(os.environ["PALINSESTO_DATI"]) / "esclusi.db"
+x1 = db.apri(fe)
+x1.execute("DELETE FROM servizi")
+for sid, nome, prezzo in ((1, "Alfa", 5.0), (2, "Beta", 8.0)):
+    x1.execute("INSERT INTO servizi (id, nome, prezzo, ordine) VALUES (?,?,?,?)", (sid, nome, prezzo, sid))
+    x1.execute("INSERT OR REPLACE INTO provider (id, nome, servizio_id) VALUES (?,?,?)", (900 + sid, nome, sid))
+for n, prov_ in ((1, (901,)), (2, (901, 902))):
+    x1.execute("INSERT INTO titoli (id, tipo, tmdb_id, titolo, durata, dettagli) VALUES (?, 'movie', ?, ?, 600, 1)", (f"movie:{n}", n, f"Film {n}"))
+    x1.execute("INSERT INTO miei (titolo_id, aggiunto) VALUES (?,?)", (f"movie:{n}", D.isoformat()))
+    for q in prov_:
+        x1.execute("INSERT INTO disponibilita (titolo_id, provider_id, offerta, dal) VALUES (?,?,'flatrate',?)", (f"movie:{n}", q, D.isoformat()))
+x1.commit()
+pes = lambda: logica.piano(x1, D, ore_mese=25)
+def voci_e(p): return str([(q["i"], x["s"]["nome"], x["azione"], [y["t"]["titolo"] for y in x["titoli"]]) for q in p["periodi"] for x in q["voci"]])
+def mette(**kw):
+    x1.execute(f"UPDATE servizi SET {', '.join(k + '=?' for k in kw)} WHERE id=1", tuple(kw.values())); x1.commit()
+prima_e = pes()
+atteso("esclusi: senza esclusioni il piano attiva Alfa per tutti e due i film", [voci_e(prima_e)], "[(0, 'Alfa', 'attiva', ['Film 1', 'Film 2'])]")
+mette(escluso=1); pe = pes()
+atteso("...escluso Alfa: il film che sta anche su Beta passa a Beta, l'altro e' fuori dal piano col motivo",
+       [voci_e(pe), str([(v["t"]["titolo"], v["perche"]) for v in pe["esclusi"]]), str(len(pe["oltre"]))],
+       "[(0, 'Beta', 'attiva', ['Film 2'])]", "[('Film 1', 'hai escluso Alfa')]", "0")
+ce = {x["s"]["nome"]: x for x in logica.consigli(x1, D, pe["azioni"])}
+atteso("...il consiglio non dice piu' di abbonarsi, l'altro si'", [ce["Alfa"]["verdetto"], ce["Beta"]["verdetto"]], "escluso", "attiva")
+atteso("...niente «Attiva Alfa» nel calendario", [str(sorted({e["titolo"] for e in logica.promemoria(x1, D, pe)}))], "['Attiva Beta', 'Disdici Beta']")
+mette(stato="attivo", rinnovo=iso(25)); pe = pes()
+atteso("...escluso ma pagato per 25 giorni: si usa adesso, senza rinnovo, e l'azione e' disdire",
+       [voci_e(pe), f"{pe['spesa']:.2f}", next(a["tipo"] for a in pe["azioni"] if a["s"]["id"] == 1),
+        next(x["verdetto"] for x in logica.consigli(x1, D, pe["azioni"]) if x["s"]["id"] == 1)],
+       "[(0, 'Alfa', 'pagato', ['Film 1', 'Film 2'])]", "0.00", "disdici", "disdici")
+mette(pausa_durate="30x3"); pe = pes()
+atteso("...se concede la pausa, si mette in pausa", [next(a["tipo"] for a in pe["azioni"] if a["s"]["id"] == 1)], "pausa")
+mette(pausa_durate=None, ciclo="anno", rinnovo=iso(100)); pe = pes()
+atteso("...un annuale escluso si disdice prima del rinnovo, anche nel calendario",
+       [str([(a["tipo"], a["quando"].isoformat()) for a in pe["azioni"] if a["s"]["id"] == 1]),
+        str([(e["titolo"], e["giorno"].isoformat()) for e in logica.promemoria(x1, D, pe) if "Alfa" in e["titolo"]])],
+       f"[('disdici', '{iso(100)}')]", f"[('Disdici Alfa', '{iso(99)}')]")
+mette(ciclo="mese", stato="mai", rinnovo=None)
+x1.execute("INSERT INTO offerte_disponibili (servizio_id, prezzo, mesi, creata) VALUES (1, 2, 12, ?)", (iso(0),)); x1.commit()
+atteso("...un'offerta su un servizio escluso non si valuta", [str([o["esito"] for o in logica.valuta_offerte(x1, D, pes())])], "['escluso']")
+mette(escluso=0)
+atteso("...rimesso: il piano torna quello di prima", [voci_e(pes()), f"{pes()['spesa']:.2f}"], voci_e(prima_e), f"{prima_e['spesa']:.2f}")
+
 c.commit()
 # per prova_web.py: gli arrivi sono contati dal giro finto (d50), la pagina dalla data
 # vera; spostati dello stesso scarto restano futuri qualunque giorno si collaudi

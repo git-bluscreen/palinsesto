@@ -541,7 +541,12 @@ def consigli(c, oggi, azioni=None):
                         [(u, x) for x in voci for _, u in x["in_arrivo"]], key=lambda y: y[0])
         pausa = in_pausa(s, oggi)
         attivo = (s["stato"] == "attivo" and not pausa) or (s["stato"] == "disdetto" and s["fine"] and data(s["fine"]) >= oggi)
-        if pronti:
+        a = dal_piano.get(s["id"])
+        if s["escluso"] and s["stato"] == "attivo" and a and a["tipo"] in ("pausa", "disdici", "proroga"):
+            verdetto, testo = PIANO_VERDETTO[a["tipo"]], a["testo"]
+        elif s["escluso"] and not attivo:
+            verdetto, testo = "escluso", TESTO_ESCLUSO
+        elif pronti:
             n = len(pronti)
             verdetto = "sfrutta" if attivo else "attiva"
             testo = (f"{n} titol{'o' if n == 1 else 'i'} da vedere" +
@@ -559,7 +564,6 @@ def consigli(c, oggi, azioni=None):
         else:
             verdetto = "niente"
             testo = "Niente di nuovo nelle tue liste"
-        a = dal_piano.get(s["id"])
         if verdetto in ("aspetta", "disdici") and a and a["tipo"] in PIANO_VERDETTO:
             verdetto, testo = PIANO_VERDETTO[a["tipo"]], a["testo"]
         rischio = cronologia_a_rischio(s)
@@ -842,6 +846,9 @@ PIANO_VERDETTO = {"pausa": "pausa", "disdici": "disdici", "proroga": "pausa", "t
                   "attiva": "aspetta", "riprendi": "aspetta"}
 
 
+TESTO_ESCLUSO = "L'hai escluso: il piano non lo propone"
+
+
 def _aggiungi_gratis(out, resto, per, serv, pagato):
     def coperto(sid, i):
         return sid in pagato and pagato[sid] >= per[i][0] + dt.timedelta(days=PIANO_GIORNI // 2)
@@ -972,6 +979,9 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
     vincolati.update({sid: f for sid, f in ipotesi.items() if sid in gruppo})
     bloccati = frozenset((o, i) for sid, fino in vincolati.items() for o in gruppo if gruppo[o] == gruppo[sid] and o != sid
                          for i in range(periodi) if per[i][0] + dt.timedelta(days=PIANO_GIORNI // 2) <= fino)
+    # «Non attivarlo»: mai un periodo da pagare; quelli gia' pagati si usano
+    esclusi_serv = {sid for sid, s in serv.items() if s["escluso"]}
+    bloccati |= {(sid, i) for sid in esclusi_serv for i in range(periodi)}
 
     def coperto(sid, i):
         """Pagato per almeno meta' del periodo: si usa senza spendere."""
@@ -1045,6 +1055,8 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
                 continue                            # presi da un servizio scelto prima in questo periodo
             h = sum(v["ore"] for v in mie)
             s = serv[sid]
+            if sid in esclusi_serv:
+                continue
             if (sid, i) in bloccati:
                 v = next(o for o in vincolati if gruppo[o] == gruppo[sid])
                 rinvii.append(dict(s=s, motivo=f"aspetta: {serv[v]['nome']} è vincolato fino al {breve(vincolati[v])}"))
@@ -1091,6 +1103,10 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
     # 5) i titoli rimandati «solo se gratis»: nelle ore che restano dei mesi che si
     # pagano comunque (o gia' pagati), mai un mese in piu' per loro
     _aggiungi_gratis(out, resto, per, serv, pagato)
+    for v in [v for v in resto if set(v["dove"]) <= esclusi_serv]:
+        resto.remove(v)
+        v["perche"] = "hai escluso " + " e ".join(serv[sid]["nome"] for sid in v["dove"])
+        esclusi.append(v)
 
     # cosa fare adesso, servizio per servizio
     azioni = []
@@ -1194,6 +1210,9 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
             testo = f"Già disdetto, attivo fino al {breve(pagato[sid])}"
             azioni.append(dict(s=s, tipo="pagato", quando=pagato[sid],
                                testo=testo + (": usalo per quello che il piano gli assegna" if usi else "")))
+        elif s["stato"] == "attivo" and sid in esclusi_serv and s["rinnovo"] and data(s["rinnovo"]) <= per[-1][1]:
+            r = data(s["rinnovo"])                 # un annuale escluso: il rinnovo non si vuole
+            azioni.append(dict(s=s, tipo="disdici", quando=r, testo=f"Disdici prima del {breve(r)}: fino ad allora resta attivo"))
         elif s["stato"] == "attivo":
             azioni.append(dict(s=s, tipo="pagato", quando=pagato.get(sid), testo=f"Annuale, pagato fino al {breve(data(s['rinnovo']))}" if s["rinnovo"] else "Annuale"))
         elif pagati:
@@ -1207,7 +1226,7 @@ def piano(c, oggi, ore_mese=ORE_MESE, periodi=PIANO_PERIODI, ancora=None, ottimi
                 testo = "Attivalo adesso" if j == 0 else f"Attivalo verso il {breve(per[j][0])}"
             azioni.append(dict(s=s, tipo="attiva", quando=per[j][0], testo=testo, al_posto=al_posto))
         elif not usi:
-            azioni.append(dict(s=s, tipo="niente", quando=None, testo="Non ti serve nei prossimi sei mesi"))
+            azioni.append(dict(s=s, tipo="niente", quando=None, testo=TESTO_ESCLUSO if sid in esclusi_serv else "Non ti serve nei prossimi sei mesi"))
     ordine = {"disdici": 0, "proroga": 0, "pausa": 0, "riprendi": 1, "attiva": 1, "tieni": 2, "pagato": 3, "niente": 4}
     azioni.sort(key=lambda a: (ordine[a["tipo"]], a["quando"] or dt.date.max))
 
@@ -1304,6 +1323,8 @@ def valuta_offerte(c, oggi, p, stima=None):
             x["esito"] = "scaduta"; out.append(x); continue
         if not s:
             x["esito"] = "fuori"; out.append(x); continue           # non seguito o fuori dal piano
+        if s["escluso"]:
+            x["esito"] = "escluso"; out.append(x); continue
         if s["ciclo"] != "mese":
             x["esito"] = "annuale"; out.append(x); continue
         nv = offerta_non_valutabile(s, serv, oggi)
@@ -1413,8 +1434,13 @@ def promemoria(c, oggi, p):
                            testo=f"Il rinnovo del {fine.strftime('%d/%m/%Y')} non ti serve: disdici prima, resti abbonato fino ad allora."
                                  + (f"\nDa finire prima: {', '.join(titoli(mie.values()))}." if mie else "")))
             continue
-        if s["stato"] == "attivo":
-            continue                                   # annuale: niente da ricordare nei sei mesi
+        if s["stato"] == "attivo":                     # annuale: niente da ricordare, se non e' escluso
+            a = azioni.get(sid, {})
+            if a.get("tipo") == "disdici":
+                ev.append(dict(uid=f"disdici-{sid}", giorno=max(a["quando"] - dt.timedelta(days=1), oggi), avviso=2,
+                               titolo=f"Disdici {s['nome']}",
+                               testo=f"L'hai escluso dal piano: disdici prima del rinnovo del {a['quando'].strftime('%d/%m/%Y')}, resti abbonato fino ad allora."))
+            continue
         tratti = []
         for i in sorted(mie):
             if tratti and tratti[-1][-1] == i - 1:

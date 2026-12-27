@@ -33,7 +33,7 @@
 <section>
   <h2 class="sezione-titolo">Cosa fare adesso</h2>
   <ul class="elenco-righe azioni-piano">
-  {% for a in p.azioni %}
+  {% for a in p.azioni if not (a.s.escluso and a.tipo == 'niente') %}
     <li><a href="{{ url_for('servizio', sid=a.s.id) }}">
       {{ mm.logo_servizio(a.s) }}
       <span><b>{{ a.s.nome }}</b> <span class="etichetta {{ AZIONI[a.tipo][1] }}">{{ AZIONI[a.tipo][0] }}</span>
@@ -47,6 +47,7 @@
       {% elif a.tipo == 'riprendi' %}<button class="interruttore piccolo" name="azione" value="ripreso">{{ "Ho annullato la pausa" if a.programmata else "L'ho ripreso oggi" }}</button>
       {% else %}<button class="interruttore piccolo" name="azione" value="attivato">L'ho attivato oggi</button>{% endif %}
     </form>
+    {% if a.tipo == 'attiva' %}{{ mm.escludi(a.s, csrf, '/piano#esclusi') }}{% endif %}
     {% set prolunga = a.tipo == 'proroga' or a.forse %}
     {% if (a.tipo == 'disdici' and not a.pausa) or prolunga or a.tipo == 'pausa' %}
     <details class="pausa">
@@ -114,6 +115,7 @@
       {% elif x.esito == 'scaduta' %}<p class="nota">Scaduta il {{ o.attivabile_fino|gm }}: non si valuta più. Toglila da <a href="{{ url_for('abbonamenti') }}#s{{ x.sid }}">Abbonamenti</a>.</p>
       {% elif x.esito == 'vincolato' %}<p class="nota">{{ x.chi }} è vincolato fino al {{ x.fino|gm }}: si aspetta la fine, non si valuta.</p>
       {% elif x.esito == 'pausa' %}<p class="nota">{{ x.chi }} ha una pausa fino al {{ x.fino|gm }}: per valutarla, prima riprendilo o togli la pausa.</p>
+      {% elif x.esito == 'escluso' %}<p class="nota">Hai escluso il servizio dal piano: per valutarla, prima <a href="#esclusi">rimettilo</a>.</p>
       {% elif x.esito == 'annuale' %}<p class="nota">Il servizio è annuale: le offerte si valutano solo sui mensili.</p>
       {% else %}<p class="nota">Il servizio non è nel piano (non seguito, o «solo spesa»): non si valuta.</p>{% endif %}
     </li>
@@ -137,6 +139,16 @@
     <li><a href="{{ link(t.id) }}">{{ t.titolo }}</a> <small>{{ 'solo se gratis, nei mesi già pagati' if t.rimanda == 'gratis' else 'non prima del ' ~ (t.rimanda|gm) }}</small>
       <form method="post" action="{{ url_for('rimanda') }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="titolo" value="{{ t.id }}"><input type="hidden" name="modo" value="no"><input type="hidden" name="torna" value="/piano#rimandati">
         <button class="collegamento">rimettilo nel piano</button></form></li>
+  {% endfor %}</ul>
+</section>
+{% endif %}
+
+{% set fuori = p.servizi.values()|selectattr('escluso')|list %}
+{% if fuori %}
+<section id="esclusi">
+  <h2 class="sezione-titolo">Servizi esclusi</h2>
+  <ul class="piccola-lista">{% for s in fuori %}
+    <li><a href="{{ url_for('servizio', sid=s.id) }}">{{ s.nome }}</a> <small>il piano non lo fa pagare</small> {{ mm.escludi(s, csrf, '/piano') }}</li>
   {% endfor %}</ul>
 </section>
 {% endif %}

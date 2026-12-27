@@ -1032,6 +1032,28 @@ def rimanda():
     return torna_a(url_for("piano"))
 
 
+@app.route("/abbonamenti/<int:sid>/escluso", methods=["POST"])
+def servizio_escluso(sid):
+    """«Non attivarlo»: il piano non paga piu' il servizio, ma usa cio' che e' gia'
+    pagato; o lo rimette. Il valore e' esplicito: due tocchi non si annullano."""
+    s = c().execute("SELECT * FROM servizi WHERE id=?", (sid,)).fetchone()
+    if not s:
+        abort(404)
+    v = request.form.get("valore")
+    if v not in ("0", "1"):
+        abort(400)
+    if int(v) != (s["escluso"] or 0):
+        c().execute("UPDATE servizi SET escluso=? WHERE id=?", (int(v), sid))
+        spesa.causa(c(), f"{s['nome']}: " + ("escluso dal piano" if v == "1" else "rimesso nel piano"))
+        c().commit()
+        log(f"servizio {sid}: escluso {v} da {g.tok['sub']}")
+        try:
+            calendario.aggiorna(c(), oggi())
+        except Exception as e:
+            log(f"calendario: {e}")
+    return torna_a(url_for("piano"))
+
+
 @app.route("/piano/risparmio")
 def piano_risparmio():
     """Sostituita dalla pagina Spesa: i vecchi link ci portano."""

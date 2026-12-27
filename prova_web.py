@@ -232,6 +232,20 @@ r = s.post(B + "/rimanda", data=dict(titolo="tv:99999", modo="gratis", csrf=csrf
 r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="gratis")); ok("rimanda senza CSRF -> 400", r.status_code == 400)
 r = s.post(B + "/rimanda", data=dict(titolo="tv:1", modo="no", torna="/piano", csrf=csrf))
 ok("rimettilo nel piano: sparisce dai rimandati", r.status_code == 200 and 'id="rimandati"' not in r.text)
+# «Non attivarlo»: escludere un servizio dal piano e rimetterlo
+def _esc(sid, **kw): return s.post(B + f"/abbonamenti/{sid}/escluso", data=dict(dict(csrf=csrf, torna="/piano"), **kw), allow_redirects=kw.pop("segui", True))
+r = _esc(1, valore="1")
+ok("escludi un servizio: torna al piano, e' fra gli esclusi col tasto per rimetterlo", r.status_code == 200 and 'id="esclusi"' in r.text and "Rimettilo nel piano" in r.text, r.status_code)
+r = _esc(1, valore="1"); ok("...due tocchi: resta escluso", 'id="esclusi"' in r.text)
+_ab = s.get(B + "/abbonamenti").text
+ok("...Abbonamenti lo dice, e sugli altri offre di escluderli", "escluso dal piano" in _ab and ("Non attivarlo" in _ab or "Non rinnovarlo" in _ab))
+ok("...la Home e la pagina del servizio reggono", s.get(B + "/").status_code == 200 and s.get(B + "/servizio/1").status_code == 200)
+ok("...valore non valido -> 400, servizio inesistente -> 404", _esc(1, valore="2").status_code == 400 and _esc(9999, valore="1").status_code == 404)
+ok("...senza CSRF -> 400", s.post(B + "/abbonamenti/1/escluso", data=dict(valore="1")).status_code == 400)
+r = s.post(B + "/abbonamenti/1/escluso", data=dict(valore="1", torna="//esterno.example", csrf=csrf), allow_redirects=False)
+ok("...niente redirect fuori dal sito", r.status_code == 302 and r.headers["Location"].endswith("/piano"))
+r = _esc(1, valore="0"); ok("...rimesso: niente piu' esclusi", r.status_code == 200 and 'id="esclusi"' not in r.text)
+s.post(B + "/piano/visto", data=dict(csrf=csrf))
 # «Rimanda» anche dalla scheda e accanto ai titoli del Piano (17/11)
 t1 = s.get(B + "/t/tv/1").text
 ok("scheda: «Rimanda nel piano» con le due scelte, che tornano alla scheda", "Rimanda nel piano" in t1 and 'value="gratis"' in t1

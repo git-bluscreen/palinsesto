@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS servizi (
   offerta_vincolo INTEGER DEFAULT 0,  -- 1 = non si disdice prima: i mesi dell'offerta sono gia' spesi
   livello_di INTEGER,    -- livello alternativo di un altro servizio, di cui usa i provider (mai pagati insieme)
   solo_tipo TEXT,        -- 'tv' / 'movie': di cio' che c'e' sui suoi provider copre solo quel tipo
-  nel_piano INTEGER DEFAULT 1         -- 0 = solo Abbonamenti e Spesa: il piano non lo considera
+  nel_piano INTEGER DEFAULT 1,        -- 0 = solo Abbonamenti e Spesa: il piano non lo considera
+  escluso INTEGER DEFAULT 0           -- 1 = «Non attivarlo»: il piano usa cio' che e' gia' pagato, non lo paga piu'
 );
 
 -- il livello che basta per un titolo, scelto a mano, dove un servizio ha piu'
@@ -419,7 +420,8 @@ def migra(c):
         c.commit()
     serv = {r[1] for r in c.execute("PRAGMA table_info(servizi)")}
     for col, tipo in (("prezzo_offerta", "REAL"), ("offerta_fino", "TEXT"), ("offerta_vincolo", "INTEGER DEFAULT 0"),
-                      ("livello_di", "INTEGER"), ("solo_tipo", "TEXT"), ("nel_piano", "INTEGER DEFAULT 1")):
+                      ("livello_di", "INTEGER"), ("solo_tipo", "TEXT"), ("nel_piano", "INTEGER DEFAULT 1"),
+                      ("escluso", "INTEGER DEFAULT 0")):
         if col not in serv:
             c.execute(f"ALTER TABLE servizi ADD COLUMN {col} {tipo}")
     c.commit()

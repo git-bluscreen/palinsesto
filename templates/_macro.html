@@ -70,7 +70,13 @@
 {% endmacro %}
 
 {# verdetti: sono CONSIGLI, non stati. «Attiva» era letto come «è attivo» #}
-{% set ETICHETTE = {'attiva': 'Conviene abbonarsi', 'sfrutta': 'Hai da guardare', 'aspetta': 'Aspetta', 'disdici': 'Puoi disdire', 'pausa': 'Metti in pausa', 'niente': 'Niente di nuovo'} %}
+{% set ETICHETTE = {'attiva': 'Conviene abbonarsi', 'sfrutta': 'Hai da guardare', 'aspetta': 'Aspetta', 'disdici': 'Puoi disdire', 'pausa': 'Metti in pausa', 'niente': 'Niente di nuovo', 'escluso': 'Escluso'} %}
+
+{# «Non attivarlo» / «Rimettilo nel piano»: valore esplicito, non un interruttore #}
+{% macro escludi(s, csrf, torna, testo='Non attivarlo') %}
+<form method="post" action="{{ url_for('servizio_escluso', sid=s.id) }}" class="in-riga"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="torna" value="{{ torna }}">
+  {% if s.escluso %}<button class="collegamento" name="valore" value="0">Rimettilo nel piano</button>{% else %}<button class="interruttore piccolo" name="valore" value="1">{{ testo }}</button>{% endif %}</form>
+{% endmacro %}
 
 {# promemoria delle scadenze del piano: righe (giorni, calendario, ntfy), e una vuota per aggiungerne #}
 {% macro tabella_promemoria(righe) %}
